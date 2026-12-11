@@ -8,6 +8,33 @@ import WhoopProtocol
 @MainActor
 final class LiveHeartRateReadabilityTests: XCTestCase {
 
+    func testRealSteadyWhoopPacketsCanRefreshTheBannerWithoutRepublishingTheNumber() {
+        let live = LiveState()
+        var changes: [Int] = []
+        var repeats: [Int] = []
+        let observations = [
+            live.$heartRate.compactMap { $0 }.sink { changes.append($0) },
+            live.repeatedHeartRateReceipts.sink { repeats.append($0) }
+        ]
+        defer { observations.forEach { $0.cancel() } }
+
+        live.heartRateSilence = 10_000
+        XCTAssertTrue(live.receiveWhoopHeartRate(71))
+        for _ in 0..<32 { XCTAssertFalse(live.receiveWhoopHeartRate(71)) }
+        XCTAssertEqual(changes, [71])
+        XCTAssertTrue(repeats.isEmpty, "A packet burst is bounded by the silence timer's existing rearm gate")
+
+        // A zero gate makes the next receipt eligible without sleeping in the test. Merely
+        // re-arming the timer still cannot emit a sample, even with no rate limit.
+        live.heartRateSilence = 0
+        live.noteReadableHeartRate()
+        XCTAssertTrue(repeats.isEmpty)
+        XCTAssertFalse(live.receiveWhoopHeartRate(71))
+        XCTAssertTrue(live.receiveWhoopHeartRate(72))
+        XCTAssertEqual(changes, [71, 72])
+        XCTAssertEqual(repeats, [71])
+    }
+
     func testWhatCountsAsReadable() {
         XCTAssertTrue(LiveHeartRateReadability.isReadable(bpm: 62, contact: .supportedDetected))
         XCTAssertTrue(LiveHeartRateReadability.isReadable(bpm: 62, contact: .unsupported))   // no contact flag at all

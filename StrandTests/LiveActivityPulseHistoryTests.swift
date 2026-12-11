@@ -4,6 +4,41 @@ import XCTest
 final class LiveActivityPulseHistoryTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testForegroundAfterSuspensionCannotReviveAnExpiredMedianWithoutANewSample() {
+        var history = LiveActivityPulseHistory()
+        func read(at second: TimeInterval) -> (bpm: Int?, staleDate: Date) {
+            history.headline(bpm: 70, rawHR: 72, from: "strap", at: start.addingTimeInterval(second), staleAfter: 30)
+        }
+        history.receive(72, from: "strap", at: start)
+        XCTAssertEqual(read(at: 0).bpm, 70, "Display keeps the existing smoothed number")
+        for instant in [15, 29, 30, 95] {
+            let snapshot = read(at: Double(instant))
+            XCTAssertEqual(snapshot.staleDate, start.addingTimeInterval(30))
+            XCTAssertEqual(snapshot.bpm, instant < 30 ? 70 : nil)
+        }
+        history.receive(72, from: "strap", at: start.addingTimeInterval(96))
+        XCTAssertEqual(read(at: 96).bpm, 70)
+        XCTAssertEqual(read(at: 96).staleDate, start.addingTimeInterval(126))
+        XCTAssertNil(history.recent(from: "strap", at: start.addingTimeInterval(96)), "The prior segment ended")
+        history.reset()
+        XCTAssertNil(read(at: 97).bpm)
+    }
+
+    func testRRCanSupportTheFallbackButCannotRefreshAStaleRawRate() {
+        var history = LiveActivityPulseHistory()
+        let later = start.addingTimeInterval(40)
+        history.receive(80, from: "strap", at: start)
+        history.receiveRR([800], from: "strap", at: later)
+        XCTAssertNil(history.headline(bpm: 80, rawHR: 80, from: "strap", at: later, staleAfter: 30).bpm)
+        XCTAssertEqual(history.headline(bpm: 75, rawHR: nil, from: "strap", at: later, staleAfter: 30).bpm, 75)
+        history.receive(nil, from: "strap", at: later)
+        XCTAssertNil(history.recent(from: "strap", at: later))
+        XCTAssertEqual(history.headline(bpm: 75, rawHR: nil, from: "strap", at: later, staleAfter: 30).staleDate,
+                       later.addingTimeInterval(30))
+        history.receiveRR([], from: "strap", at: later)
+        XCTAssertNil(history.headline(bpm: 75, rawHR: nil, from: "strap", at: later, staleAfter: 30).bpm)
+    }
+
     func testReadsNeverMakePointsAndEqualPublishedMeasurementsRemainDistinct() throws {
         var history = LiveActivityPulseHistory()
         history.receive(70, from: "strap", at: start)

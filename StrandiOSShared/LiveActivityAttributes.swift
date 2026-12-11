@@ -64,6 +64,7 @@ struct LiveActivityPulseHistory {
     static let window: TimeInterval = 45
     private var points: [NOOPActivityAttributes.PulseSample] = []
     private var sourceID: String?
+    private var lastRRReceipt: Date?
 
     mutating func selectSource(_ id: String) {
         guard sourceID != id else { return }
@@ -73,11 +74,15 @@ struct LiveActivityPulseHistory {
 
     mutating func reset() {
         points.removeAll(keepingCapacity: true)
+        lastRRReceipt = nil
     }
 
     mutating func receive(_ bpm: Int?, from source: String, at now: Date) {
         selectSource(source)
-        guard let bpm, (30...220).contains(bpm) else { reset(); return }
+        guard let bpm, (30...220).contains(bpm) else {
+            points.removeAll(keepingCapacity: true)
+            return
+        }
         let point = NOOPActivityAttributes.PulseSample(receivedAt: now, bpm: bpm)
         if let latest = points.last {
             let gap = now.timeIntervalSince(latest.receivedAt)
@@ -89,6 +94,27 @@ struct LiveActivityPulseHistory {
         }
         points.append(point)
         if points.count > Self.capacity { points.removeFirst() }
+    }
+
+    /// The existing headline falls back to the last R-R beat only when raw HR is unavailable.
+    /// Keep its evidence separate so a beat cannot extend a cached raw HR measurement.
+    mutating func receiveRR(_ intervals: [Int], from source: String, at now: Date) {
+        selectSource(source)
+        guard let last = intervals.last, last > 0, (30...220).contains(60_000.0 / Double(last)) else {
+            lastRRReceipt = nil
+            return
+        }
+        lastRRReceipt = now
+    }
+
+    func headline(bpm: Int?, rawHR: Int?, from source: String, at now: Date,
+                  staleAfter: TimeInterval) -> (bpm: Int?, staleDate: Date) {
+        let receivedAt = (30...220).contains(rawHR ?? 0) ? points.last?.receivedAt : lastRRReceipt
+        guard let bpm, sourceID == source, let receivedAt, receivedAt <= now else {
+            return (nil, now.addingTimeInterval(staleAfter))
+        }
+        let expiry = receivedAt.addingTimeInterval(staleAfter)
+        return (now < expiry ? bpm : nil, expiry)
     }
 
     func recent(from source: String, at now: Date) -> [NOOPActivityAttributes.PulseSample]? {
