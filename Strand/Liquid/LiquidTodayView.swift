@@ -48,9 +48,25 @@ struct LiquidTodayView: View {
     /// Today launcher card here; the tab and the daily brief read the same key.
     @AppStorage("noop.coachEnabled") private var coachEnabled = true
     @AppStorage(HydrationStore.enabledKey) private var hydrationEnabled = false
-    /// Today's hydration total + goal (ml), resolved in `load()`. nil → the card shows "—".
+    /// Hydration updates independently of the day's HR and activity queries.
     @State private var hydrationTotalML: Double?
-    @State private var hydrationGoalML: Int?
+    private var hydrationGoalML: Int? {
+        guard hydrationEnabled, hydrationTotalML != nil else { return nil }
+        return repo.hydrationGoalML(profileSex: profile.sex)
+    }
+
+    private struct HydrationRead: Equatable {
+        let day: String
+        let device: String
+        let revision: Int
+        let hydrationRevision: Int
+    }
+
+    private var hydrationRead: HydrationRead? {
+        guard hydrationEnabled else { return nil }
+        return HydrationRead(day: Repository.localDayKey(Date()), device: repo.deviceId,
+                             revision: repo.refreshSeq, hydrationRevision: repo.hydrationSeq)
+    }
 
     // async-loaded via the confirmed Repository accessors
     @State private var restScore: Double?          // sleep_performance, day-keyed
@@ -172,14 +188,12 @@ struct LiquidTodayView: View {
     private struct PresentationLoadKey: Equatable {
         let deviceID: String
         let revision: Int
-        let hydrationRevision: Int
         let selectedDay: String
         let logicalDay: String
         let calendarDay: String
         let dayOffset: Int
         let timezone: String
         let timezoneOffset: Int
-        let hydration: Bool
         let cycleMode: String
         let sex: String
         let maxHR: Double?
@@ -191,11 +205,11 @@ struct LiquidTodayView: View {
 
     private var presentationLoadKey: PresentationLoadKey {
         PresentationLoadKey(deviceID: repo.deviceId, revision: repo.refreshSeq,
-                            hydrationRevision: repo.hydrationSeq, selectedDay: selectedDayKey,
+                            selectedDay: selectedDayKey,
                             logicalDay: Repository.localDayKey(selectedLogicalDay),
                             calendarDay: Repository.localDayKey(Date()), dayOffset: selectedDayOffset,
                             timezone: TimeZone.current.identifier,
-                            timezoneOffset: TimeZone.current.secondsFromGMT(), hydration: hydrationEnabled,
+                            timezoneOffset: TimeZone.current.secondsFromGMT(),
                             cycleMode: dayCycleModeRaw, sex: profile.sex, maxHR: profile.effortHRmax,
                             banisterEffort: PuffinExperiment.banisterEffortEnabled,
                             personalStressBaseline: PuffinExperiment.stressPersonalBaselineEnabled,
@@ -499,8 +513,15 @@ struct LiquidTodayView: View {
         .liquidSelectionHaptic(trigger: selectedDayOffset)
         // A firm tick when the pull passes the release threshold (the custom liquid refresh).
         .liquidMediumHaptic(trigger: pullHaptic)
-        // hydrationSeq joins the id so logging a drink re-reads the card immediately, the same trigger set
-        // classic TodayView's reloadHydration() uses.
+        .task(id: hydrationRead) {
+            guard let read = hydrationRead else {
+                hydrationTotalML = nil
+                return
+            }
+            let total = await repo.hydrationTotal(day: read.day)
+            guard !Task.isCancelled, hydrationRead == read else { return }
+            hydrationTotalML = total
+        }
         .task(id: presentationLoadKey) {
             DashboardCardPrefs.migrateLegacyStepsAverage()
             await load()
@@ -1694,17 +1715,6 @@ struct LiquidTodayView: View {
         guard !Task.isCancelled,
               let ticket = presentationLoad.begin(key: presentationLoadKey, force: force) else { return }
         defer { presentationLoad.finish(ticket) }
-        // #989: today's hydration total + goal. One metricSeries row + a UserDefaults read, same as classic
-        // TodayView.reloadHydration(). Cleared when the feature is off so the card can't show a stale total.
-        if hydrationEnabled {
-            let total = await repo.hydrationTotal(day: Repository.localDayKey(Date()))
-            guard canPublish(ticket) else { return }
-            hydrationTotalML = total
-            hydrationGoalML = repo.hydrationGoalML(profileSex: profile.sex)
-        } else {
-            hydrationTotalML = nil
-            hydrationGoalML = nil
-        }
         // Resolve the O(days) lookups ONCE here (not on every body re-render): the selected day and the
         // readiness verdict. Both scan repo.days (up to 599 rows); doing it per-render was the stutter.
         let day = resolveDisplayDay()
@@ -1800,7 +1810,7 @@ struct LiquidTodayView: View {
         async let weightA = repo.series(key: "weight", source: "apple-health", days: 91)
         async let appleA = repo.appleDailyRows()
         async let hrA = repo.hrBuckets(from: from, to: to, bucketSeconds: 300)
-        async let wkA = repo.workoutRows()
+        async let wkA = repo.workoutRows(startingIn: from..<max(from, toExclusive))
         // Ask the same cross-source resolver the Classic Today view uses which source actually won each
         // displayed score. Include the exact carried-Charge day; a fixed relative lookback can miss a
         // legitimately old carried score.
@@ -1909,7 +1919,7 @@ struct LiquidTodayView: View {
         // would describe a different series than the one drawn.
         hrValues = hrBuckets.map { $0.bpm }
         hrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
-        workouts = workoutRows.filter { $0.startTs >= from && $0.startTs < to }
+        workouts = workoutRows
 
         let sourceResolutions = [
             ("recovery", chargeSource),

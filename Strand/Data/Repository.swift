@@ -511,11 +511,15 @@ final class Repository: ObservableObject {
     /// Separate blocks from one source remain distinct, including split sleeps.
     nonisolated static func dedupBlocks(_ blocks: [CachedSleepSession]) -> [CachedSleepSession] {
         var seen = Set<[Int]>()
+        var sources = Set<String>()
         var out: [CachedSleepSession] = []
         for b in blocks {
             let key = [b.startTs, b.endTs]
             guard seen.insert(key).inserted else { continue }
-            let overlapsOtherSource = out.contains { kept in
+            // A single strap cannot produce a cross-source overlap. Avoid scanning every
+            // earlier night for each row in the common single-source history.
+            if let source = b.deviceId { sources.insert(source) }
+            let overlapsOtherSource = sources.count > 1 && b.deviceId != nil && out.contains { kept in
                 guard let source = b.deviceId, let keptSource = kept.deviceId,
                       source != keptSource else { return false }
                 let start = max(b.effectiveStartTs, kept.effectiveStartTs)
@@ -858,23 +862,9 @@ final class Repository: ObservableObject {
         let freshness: RepositoryFreshness
     }
 
-    /// Reload the dashboard caches over the last `nDays`, merging imported history with the
-    /// on-device computed scores so a strap-only user still gets a populated dashboard.
-    ///
-    /// FIX 3: a fresh-import / first-launch analyze tail fires `refresh()` many times in quick succession.
-    /// Two costs made each one expensive: (1) the `mergeDaily`/`mergeSleep`/`sourceRows` O(n log n) sorts
-    /// ran on the MAIN actor over thousands of rows, and (2) `refreshSeq` bumped UNCONDITIONALLY, so every
-    /// bump re-fired `TodayView.loadAll()` (~28 sequential reads + 28 @State writes) even when nothing
-    /// changed. Now the sorts run in a detached task and the merged result is DIFFED against the current
-    /// caches , when nothing changed we skip BOTH the re-publish and the `refreshSeq` bump, so the redundant
-    /// tail refreshes don't each detonate a full Today reload. The "one consistent publish per refresh"
-    /// guarantee is kept: on a real change every prop + the seq are assigned in ONE main-actor batch.
-    /// Monotonic ordering token (#review): refresh() now suspends on an off-actor merge between the store
-    /// reads and the publish, so two overlapping refresh() calls (e.g. a 120-day backfill refresh and the
-    /// 4000-day analyze-tail refresh) could resume + publish OUT OF ORDER, an older stale merge clobbering a
-    /// newer one. Each call captures the token at entry and only publishes if it is still the latest. Not
-    /// @Published (pure ordering, never drives the UI); race-free since Repository is @MainActor.
-    private var refreshGen = 0
+    private lazy var dashboardRefresh = DashboardRefreshQueue { [weak self] in
+        await self?.readDashboard()
+    }
 
     /// #849: the `refreshSeq` value at which Today last ran its heavy history-wide reload (the ~40 reads +
     /// per-day raw-HR pass). Lives HERE, on the long-lived Repository, not in TodayView's `@State`, so it
@@ -941,10 +931,16 @@ final class Repository: ObservableObject {
     var loadFireCounts: [String: Int] = [:]
     #endif
 
-    func refresh(days nDays: Int = 4000) async {
+    /// The published arrays replace the entire dashboard. Every caller, including a
+    /// completed backfill, must therefore load the same history window.
+    func refresh() async {
+        await dashboardRefresh.request().value
+    }
+
+    private func readDashboard() async {
         guard let store = await ensureStore() else { return }
-        refreshGen &+= 1
-        let myGen = refreshGen
+        let readDeviceId = deviceId
+        let nDays = 4000
         let now = Date()
         let fromDay = Self.dayString(now.addingTimeInterval(-Double(nDays) * 86_400))
         let toDay = Self.dayString(now.addingTimeInterval(86_400))
@@ -958,8 +954,8 @@ final class Repository: ObservableObject {
         let computed = await unionComputedDailyMetrics(store: store, from: fromDay, to: toDay)
         let apple = (try? await store.dailyMetrics(deviceId: Self.appleHealthSource, from: fromDay, to: toDay)) ?? []
         let activityFile = (try? await store.dailyMetrics(deviceId: Self.activityFileSource, from: fromDay, to: toDay)) ?? []
-        let impSleep = await unionSleepSessions(store: store, from: lo, to: hi)
-        let compSleep = await unionComputedSleepSessions(store: store, from: lo, to: hi)
+        let importedBlocks = await unionRawSleepBlocks(store: store, ids: rawPhysiologyReadIds(store: store), from: lo, to: hi)
+        let computedBlocks = await unionRawSleepBlocks(store: store, ids: rawComputedReadIds(store: store), from: lo, to: hi)
 
         // #2525: the Charge baselines' inputs, read on the main actor before detaching: today's local day
         // (the same local-calendar key the engine anchors its fold on) and the two recalibration epochs the
@@ -974,11 +970,14 @@ final class Repository: ObservableObject {
         let cons = await unionMetricSeries(store: store, key: "sleep_consistency", from: fromDay, to: toDay)
         let need = await unionMetricSeries(store: store, key: "sleep_need_min", from: fromDay, to: toDay)
         let debt = await unionMetricSeries(store: store, key: "sleep_debt_min", from: fromDay, to: toDay)
+        guard !dashboardRefresh.hasPendingRequest, deviceId == readDeviceId else { return }
 
         // Merge + sort OFF the main actor (FIX 3): the figures build, the two O(n log n) daily/sleep merges,
         // the source-row sort, and the freshness counts are all pure over the rows just read, so they run in
         // a detached task and the main actor stays free for SwiftUI during a deep-history refresh.
         let merged: MergedCaches = await Task.detached(priority: .utility) {
+            let impSleep = Self.dedupBlocks(importedBlocks)
+            let compSleep = Self.dedupBlocks(computedBlocks)
             var fig: [String: ImportedSleepFigures] = [:]
             for p in perf { fig[p.day, default: ImportedSleepFigures()].performancePct = p.value }
             for p in cons { fig[p.day, default: ImportedSleepFigures()].consistencyPct = p.value }
@@ -1006,9 +1005,9 @@ final class Repository: ObservableObject {
                                                  importedSleeps: impSleep, computedSleeps: compSleep))
         }.value
 
-        // Generation guard (#review): if a newer refresh() started while this one merged off-actor, drop
-        // this now-stale result so it can't clobber the newer caches or re-fire loadAll out of order.
-        guard myGen == refreshGen else { return }
+        // A write or a strap switch during the off-actor merge supersedes these rows.
+        // All waiting callers observe the trailing pass before returning.
+        guard !dashboardRefresh.hasPendingRequest, deviceId == readDeviceId else { return }
 
         // DIFF before publishing (FIX 3): if this refresh produced byte-identical caches AND we've already
         // loaded once, skip the re-publish and the `refreshSeq` bump entirely , assigning an equal value to
@@ -2764,7 +2763,7 @@ final class Repository: ObservableObject {
     /// dismissible and exportable; new scoring passes neither create nor reconcile them (#2187).
     /// Dismissed spans are still filtered HERE so every consumer (Workouts, Today, Coach) preserves the
     /// user's prior "not a workout" decisions and the confirmation card cannot resurrect those windows.
-    func workoutRows(days: Int = 4000) async -> [WorkoutRow] {
+    func workoutRows(days: Int = 4000, startingIn window: Range<Int>? = nil) async -> [WorkoutRow] {
         guard let store = await ensureStore() else { return [] }
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
@@ -2798,7 +2797,10 @@ final class Repository: ObservableObject {
         } else {
             deduped = WorkoutSource.dedupCrossSource(filtered)
         }
-        let visible = deduped.sorted { $0.startTs > $1.startTs }
+        // Resolve duplicates before selecting a day. Two sources can place the same
+        // workout on opposite sides of midnight. Limit the expensive HR reads to visible rows.
+        let visible = (window.map { range in deduped.filter { range.contains($0.startTs) } } ?? deduped)
+            .sorted { $0.startTs > $1.startTs }
         return await reconcileWorkoutHrWithTrace(visible, store: store)
     }
 

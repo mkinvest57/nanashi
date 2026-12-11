@@ -101,6 +101,7 @@ public struct WidgetSnapshot: Codable, Equatable {
         resolveSuiteName(infoDictionary: Bundle.main.infoDictionary ?? [:])
     }()
     public static let storageKey = "noop.widget.snapshot"
+    static let coachBriefURL = URL(string: "noop://coach")
 
     /// Resolve the App Group the current signature actually grants.
     ///

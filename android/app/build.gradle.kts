@@ -26,8 +26,8 @@ android {
         applicationId = providers.gradleProperty("nanashiApplicationId").getOrElse("com.rayanmakhlouf.nanashi")
         minSdk = 26
         targetSdk = 34
-        versionCode = providers.gradleProperty("nanashiVersionCode").map(String::toInt).getOrElse(560)
-        versionName = providers.gradleProperty("nanashiVersionName").getOrElse("12.1.2")
+        versionCode = providers.gradleProperty("nanashiVersionCode").map(String::toInt).getOrElse(561)
+        versionName = providers.gradleProperty("nanashiVersionName").getOrElse("12.1.3")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

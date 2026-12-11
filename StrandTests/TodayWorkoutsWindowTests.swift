@@ -17,9 +17,10 @@ final class TodayWorkoutsWindowTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_756_000_000)  // 2025-08-24T02:26:40Z
 
     /// WorkoutRow takes every field on purpose (#1444), so spell them all out.
-    private func row(startingAt ts: Int) -> WorkoutRow {
-        WorkoutRow(startTs: ts, endTs: ts + 1_800, sport: "Running", source: "whoop",
-                   durationS: 1_800, energyKcal: nil, avgHr: nil, maxHr: nil, strain: nil,
+    private func row(startingAt ts: Int, sport: String = "Running", source: String = "whoop",
+                     avgHr: Int? = nil) -> WorkoutRow {
+        WorkoutRow(startTs: ts, endTs: ts + 1_800, sport: sport, source: source,
+                   durationS: 1_800, energyKcal: nil, avgHr: avgHr, maxHr: nil, strain: nil,
                    distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
     }
 
@@ -55,5 +56,27 @@ final class TodayWorkoutsWindowTests: XCTestCase {
         let stale = cutoffTs - 86_400
         let kept = TodayView.recentWorkoutsFeed([row(startingAt: recentA), row(startingAt: stale), row(startingAt: recentB)], now: now)
         XCTAssertEqual(kept.map(\.startTs), [recentA, recentB], "filtering must not reorder the feed")
+    }
+
+    @MainActor
+    func testDayWindowUsesFinalDeduplicatedStartAndIncludesLastSecond() async throws {
+        let day = Int(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970) - 86_400
+        let end = day + 86_400
+        let store = try await WhoopStore.inMemory()
+        let device = "my-whoop"
+        try await store.upsertDevice(id: device, mac: nil, name: "WHOOP")
+        // The richer source starts just before this day. Its imported twin must stay hidden.
+        let winner = row(startingAt: day - 1, avgHr: 140)
+        let inside = row(startingAt: day + 1, source: "apple-health")
+        let last = row(startingAt: end - 1)
+        let outside = row(startingAt: end, sport: "Cycling")
+        _ = try await store.upsertWorkouts([winner, inside, last, outside], deviceId: device)
+        let repo = Repository(deviceId: device)
+        repo.setStoreForTesting(store)
+
+        let result = await repo.workoutRows(startingIn: day..<end)
+        XCTAssertEqual(result.map(\.startTs), [end - 1])
+        let empty = await repo.workoutRows(startingIn: end..<end)
+        XCTAssertTrue(empty.isEmpty)
     }
 }

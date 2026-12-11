@@ -10,23 +10,28 @@ private extension View {
     func rootShellBoundary() -> AnyView { AnyView(self) }
 }
 
+/// Dedicated screenshot screens allow their own navigation and ignore Home Screen icon actions.
+enum ShellEntryMode {
+    case waitingForLaunchGates, ready, demo
+}
+
 /// iOS navigation shell. macOS uses a `NavigationSplitView` sidebar (`RootView`); on iPhone the
 /// natural analogue is a `TabView` with the most-used screens as tabs and everything else under a
 /// "More" list. Every screen is the same `StrandDesign`-built view the macOS app uses.
 struct RootTabView: View {
     @EnvironmentObject private var repo: Repository
-    let homeScreenQuickActionsEnabled: Bool
+    let entryMode: ShellEntryMode
     let initialTab: Int
 
-    init(homeScreenQuickActionsEnabled: Bool = true, initialTab: Int = 0) {
-        self.homeScreenQuickActionsEnabled = homeScreenQuickActionsEnabled
+    init(entryMode: ShellEntryMode = .ready, initialTab: Int = 0) {
+        self.entryMode = entryMode
         self.initialTab = initialTab
     }
 
     var body: some View {
         // The shell needs Repository only for explicit refresh actions. Passing its stable reference
         // through this boundary prevents every live sensor publication from invalidating all tabs.
-        NanashiTabShell(repo: repo, homeScreenQuickActionsEnabled: homeScreenQuickActionsEnabled,
+        NanashiTabShell(repo: repo, entryMode: entryMode,
                         initialTab: initialTab)
             .equatable()
     }
@@ -37,7 +42,7 @@ private struct NanashiTabShell: View, Equatable {
     let initialTab: Int
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.repo === rhs.repo && lhs.homeScreenQuickActionsEnabled == rhs.homeScreenQuickActionsEnabled
+        lhs.repo === rhs.repo && lhs.entryMode == rhs.entryMode
             && lhs.initialTab == rhs.initialTab
     }
     /// #1841: shared with Android by NAME and meaning, not by storage — the two platforms keep their own
@@ -61,7 +66,7 @@ private struct NanashiTabShell: View, Equatable {
     @EnvironmentObject private var liftSession: LiftSessionController
     /// External entry points must wait until the mandatory first-run gates have completed. The root owns
     /// that state; keeping it explicit here prevents this shell's window-level sheet from covering a gate.
-    let homeScreenQuickActionsEnabled: Bool
+    let entryMode: ShellEntryMode
 
     /// Cross-screen navigation requests (e.g. Live → "Manage devices"). Devices isn't a tab — it lives
     /// behind the More list — so a request presents it as a sheet, matching the quick-action screens.
@@ -107,10 +112,10 @@ private struct NanashiTabShell: View, Equatable {
     /// Today if they prefer it (keyed identically to the SettingsView toggle). Default ON.
     @AppStorage("noop.liquidTodayEnabled") private var liquidTodayEnabled = true
 
-    init(repo: Repository, homeScreenQuickActionsEnabled: Bool = true, initialTab: Int = 0) {
+    init(repo: Repository, entryMode: ShellEntryMode = .ready, initialTab: Int = 0) {
         self.repo = repo
         self.initialTab = initialTab
-        self.homeScreenQuickActionsEnabled = homeScreenQuickActionsEnabled
+        self.entryMode = entryMode
         _selectedTab = State(initialValue: min(4, max(0, initialTab)))
     }
 
@@ -240,56 +245,8 @@ private struct NanashiTabShell: View, Equatable {
                 .environment(\.noopDockOwnsBottomInset, false)
         }
         .rootShellBoundary()
-        // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
-        // shared pillar sheet. Cleared so the same tap can fire again later.
-        .onChangeCompat(of: router.requestedDestination) { dest in
-            switch dest {
-            case .devices:
-                showDevices = true
-                router.requestedDestination = nil
-            case .insightsHub, .labBook, .fusedRecord, .rhythm, .alarms:
-                routedPillar = dest
-                router.requestedDestination = nil
-            case .coach:
-                // K3: Coach is now a top-level tab (tag 3) — switch to it directly instead of
-                // presenting it as a pillar sheet.
-                //
-                // Guarded on the master switch, because this route is reachable with Coach OFF. A brief
-                // notification already sitting in Notification Centre still calls `openCoach()` when it is
-                // tapped (StrandApp wires `onCoachBriefTapped` to it), and with no tab claiming tag 3 the
-                // wearer would land on a BLANK tab. Dropping the request leaves them where they were, which
-                // is the honest answer for a feature that is switched off.
-                guard coachEnabled else {
-                    router.requestedDestination = nil
-                    break
-                }
-                selectedTab = 3
-                router.requestedDestination = nil
-            case .trends:
-                // Preserve the legacy route: explicitly select Trends inside Activity.
-                activitySection = .trends
-                tabPaths[1] = NavigationPath()
-                selectedTab = 1
-                router.requestedDestination = nil
-            case .activeWorkout:
-                // The Today active-workout indicator opens Live through the quick-action Live sheet; once
-                // it's up, LiveView consumes the one-shot `presentActiveWorkout` flag and presents the
-                // in-exercise screen. Calm sheet easing, matching the other quick-action presents.
-                withAnimation(Self.sheetEase) { quickAction = .live }
-                router.requestedDestination = nil
-            case .liveSession:
-                // Live Sessions is presented from Today's own Start entry (a cover, not a routed sheet),
-                // so a deep-link lands on the Today tab where that entry lives.
-                selectedTab = 0
-                router.requestedDestination = nil
-            case .journal:
-                // The #627 Today journal widget opens the journal through the quick-action Journal sheet
-                // (InsightsView), matching the FAB's "Log journal" action. Calm sheet easing.
-                withAnimation(Self.sheetEase) { quickAction = .journal }
-                router.requestedDestination = nil
-            case nil:
-                break
-            }
+        .onChangeCompat(of: router.requestedDestination) { _ in
+            presentPendingDestinationIfPossible()
         }
         // A screen's top-bar "+" routes here: open the quick-action sheet, then clear the flag.
         .onChangeCompat(of: router.quickActionsRequested) { req in
@@ -301,12 +258,14 @@ private struct NanashiTabShell: View, Equatable {
         // A cold-launch selection is already pending when this shell appears; a warm selection arrives
         // through the change callback. Both route through the same screens as the centre FAB.
         .onAppear {
+            presentPendingDestinationIfPossible()
             presentPendingHomeScreenQuickActionIfPossible()
         }
         .onChangeCompat(of: homeScreenQuickActions.pendingAction) { _ in
             presentPendingHomeScreenQuickActionIfPossible()
         }
-        .onChangeCompat(of: homeScreenQuickActionsEnabled) { _ in
+        .onChangeCompat(of: entryMode) { _ in
+            presentPendingDestinationIfPossible()
             presentPendingHomeScreenQuickActionIfPossible()
         }
         .rootShellBoundary()
@@ -362,11 +321,41 @@ private struct NanashiTabShell: View, Equatable {
         dockIsCompact = false
     }
 
+    /// A widget or notification can arrive before the first render or while onboarding covers the shell.
+    /// Keep the request until this shell can present it, and consume it once across all launch callbacks.
+    private func presentPendingDestinationIfPossible() {
+        guard entryMode != .waitingForLaunchGates, let destination = router.requestedDestination else { return }
+        router.requestedDestination = nil
+        switch destination {
+        case .devices:
+            showDevices = true
+        case .insightsHub, .labBook, .fusedRecord, .rhythm, .alarms:
+            routedPillar = destination
+        case .coach:
+            guard coachEnabled else { return }
+            tabPaths[3] = NavigationPath()
+            selectedTab = 3
+        case .trends:
+            activitySection = .trends
+            tabPaths[1] = NavigationPath()
+            selectedTab = 1
+        case .activeWorkout:
+            // LiveView consumes the one-shot presentActiveWorkout flag when this sheet opens.
+            withAnimation(reduceMotion ? nil : Self.sheetEase) { quickAction = .live }
+        case .liveSession:
+            // The session entry lives on Today's root.
+            tabPaths[0] = NavigationPath()
+            selectedTab = 0
+        case .journal:
+            withAnimation(reduceMotion ? nil : Self.sheetEase) { quickAction = .journal }
+        }
+    }
+
     /// Mandatory launch gates defer an external action. Once the shell is available, an explicit Home
     /// Screen choice supersedes any ordinary shell sheet; choosing the already-open destination simply
     /// consumes the request and leaves that screen in place.
     private func presentPendingHomeScreenQuickActionIfPossible() {
-        guard homeScreenQuickActionsEnabled,
+        guard entryMode == .ready,
               let action = homeScreenQuickActions.pendingAction else { return }
 
         let destination: QuickAction = switch action {
@@ -443,12 +432,8 @@ private struct NanashiTabShell: View, Equatable {
         switch action {
         case .menu:
             QuickActionSheet { picked in
-                // Swap the menu for the chosen destination on the next runloop so the sheet
-                // re-presents cleanly (avoids dismiss/re-present races). Calm easing on re-present.
-                quickAction = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(Self.sheetEase) { quickAction = picked }
-                }
+                // Changing the item identity lets SwiftUI finish replacing the sheet itself.
+                withAnimation(reduceMotion ? nil : Self.sheetEase) { quickAction = picked }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.hidden)
@@ -708,16 +693,12 @@ private struct MoreCommandIndex: View {
     @State private var filter: MoreRouteGroup?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var isFiltering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != nil }
-    private var matches: [MoreRouteEntry] {
-        MoreRouteEntry.all.filter { entry in
-            (filter == nil || filter == entry.group) &&
-                moreSearchMatches(query: query, title: entry.title, group: entry.group.title, sourceTitle: entry.titleKey)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+        let searchText = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = MoreRouteEntry.sections(matching: searchText, filter: filter)
+        let expanded = MoreSectionPrefs.decode(expandedSectionsCSV)
+        let isFiltering = !searchText.isEmpty || filter != nil
+        return VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
             MoreQuickCommand(onPick: onQuickAction)
             VStack(alignment: .leading, spacing: NoopMetrics.space3) {
                 NoopLiquidGlassSearchField(text: $query, prompt: String(localized: "Search screens"))
@@ -750,8 +731,10 @@ private struct MoreCommandIndex: View {
                 .accessibilityIdentifier("noop.more.empty")
             } else {
                 ForEach(MoreRouteGroup.allCases) { group in
-                    let entries = matches.filter { $0.group == group }
-                    if !entries.isEmpty { routeGroup(group, entries: entries) }
+                    if let entries = matches[group] {
+                        routeGroup(group, entries: entries, isFiltering: isFiltering,
+                                   persistedOpen: expanded.contains(group.rawValue), searchText: searchText)
+                    }
                 }
             }
         }
@@ -773,8 +756,8 @@ private struct MoreCommandIndex: View {
         .accessibilityIdentifier("noop.more.filter.\(group?.rawValue.lowercased() ?? "all")")
     }
 
-    private func routeGroup(_ group: MoreRouteGroup, entries: [MoreRouteEntry]) -> some View {
-        let persistedOpen = MoreSectionPrefs.decode(expandedSectionsCSV).contains(group.rawValue)
+    private func routeGroup(_ group: MoreRouteGroup, entries: [MoreRouteEntry],
+                            isFiltering: Bool, persistedOpen: Bool, searchText: String) -> some View {
         let shown = isFiltering || persistedOpen
         return VStack(alignment: .leading, spacing: NoopMetrics.space2) {
             if isFiltering {
@@ -784,7 +767,7 @@ private struct MoreCommandIndex: View {
                 Button {
                     withAnimation(reduceMotion ? nil : StrandMotion.interactive) {
                         var expanded = MoreSectionPrefs.decode(expandedSectionsCSV)
-                        if persistedOpen { expanded.remove(group.rawValue) }
+                        if expanded.contains(group.rawValue) { expanded.remove(group.rawValue) }
                         else { expanded.insert(group.rawValue) }
                         expandedSectionsCSV = MoreSectionPrefs.encode(expanded)
                     }
@@ -809,7 +792,7 @@ private struct MoreCommandIndex: View {
                 NoopCard(padding: 0) {
                     VStack(spacing: 0) {
                         ForEach(entries) { entry in
-                            MoreRow(entry.title, entry.icon, entry.route, query: query)
+                            MoreRow(entry.title, entry.icon, entry.route, query: searchText)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
@@ -870,16 +853,30 @@ private struct MoreRouteEntry: Identifiable {
         .init(titleKey: "Power saving", icon: "battery.25", route: .powerSaving, group: .app),
         .init(titleKey: "Settings", icon: "gearshape.fill", route: .settings, group: .app)
     ]
-}
+    private static let byGroup = Dictionary(grouping: all, by: \.group)
 
-/// Match localized and source names so language changes do not make a route unfindable.
-private func moreSearchMatches(query: String, title: String, group: String, sourceTitle: String) -> Bool {
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    guard !needle.isEmpty else { return true }
-    return "\(title) \(group) \(sourceTitle)"
-        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        .contains(needle)
+    /// The empty search uses the static route order without resolving the titles of closed groups.
+    static func sections(matching searchText: String, filter: MoreRouteGroup?) -> [MoreRouteGroup: [Self]] {
+        if searchText.isEmpty {
+            guard let filter else { return byGroup }
+            return byGroup[filter].map { [filter: $0] } ?? [:]
+        }
+
+        let locale = Locale.current
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let needle = searchText.folding(options: options, locale: locale)
+        var matches: [MoreRouteGroup: [Self]] = [:]
+        for group in MoreRouteGroup.allCases where filter == nil || group == filter {
+            let groupTitle = group.title
+            for entry in byGroup[group, default: []] {
+                let terms = "\(entry.title) \(groupTitle) \(entry.titleKey)"
+                if terms.folding(options: options, locale: locale).contains(needle) {
+                    matches[group, default: []].append(entry)
+                }
+            }
+        }
+        return matches
+    }
 }
 
 /// Tap-expanded command pill and action grid adapted from Command Menu (23173).
@@ -1024,9 +1021,8 @@ private struct MoreRow: View {
     }
 
     private var titleText: Text {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty,
-              let match = title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else {
+        guard !query.isEmpty,
+              let match = title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else {
             return Text(title)
         }
         return Text(String(title[..<match.lowerBound])) +
