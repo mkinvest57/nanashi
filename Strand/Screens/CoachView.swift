@@ -21,6 +21,7 @@ struct CoachView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scrollFollow = CoachScrollFollowState()
     @State private var pendingFollow: Task<Void, Never>?
+    @State private var stoppedResponse = false
     @State private var composerOverlayHeight = NoopMetrics.controlHeight + NoopMetrics.space2 * 4
     @State private var lastTranscriptFrame = CGRect.zero
 
@@ -190,8 +191,10 @@ struct CoachView: View {
         }
         // K14: haptic feedback when a reply arrives (sending goes true → false).
         .onChangeCompat(of: coach.sending) { isSending in
-            if !isSending && coach.errorText == nil && coach.messages.last?.role == .assistant {
-                triggerReplyHaptic()
+            if isSending {
+                stoppedResponse = false
+            } else if !stoppedResponse && coach.errorText == nil && coach.messages.last?.role == .assistant {
+                StrandHaptic.light.play()
             }
         }
         // A consent toggle AFTER the initial load re-checks the brief (the original `.task(id:)`
@@ -548,7 +551,7 @@ struct CoachView: View {
                         ForEach(coach.messages) { message in
                             if !message.text.isEmpty { bubble(message).id(message.id) }
                         }
-                        if coach.sending && (coach.messages.last?.text.isEmpty != false) {
+                        if coach.sending && (coach.messages.last?.role != .assistant || coach.messages.last?.text.isEmpty == true) {
                             typingIndicator
                         }
                         if let error = coach.errorText, !error.isEmpty { errorBanner(error) }
@@ -618,8 +621,11 @@ struct CoachView: View {
                     if !coach.messages.isEmpty &&
                         (!scrollFollow.followsLatest || (!coach.sending && !scrollFollow.isNearBottom)) {
                         Button {
+                            pendingFollow?.cancel()
+                            pendingFollow = nil
+                            let animate = scrollFollow.animatesJumpToLatest(reduceMotion: reduceMotion)
                             scrollFollow.showLatest()
-                            withAnimation(reduceMotion ? nil : NoopMotion.card) {
+                            withAnimation(animate ? StrandMotion.interactive : nil) {
                                 scrollToEnd(proxy)
                             }
                         } label: {
@@ -699,10 +705,13 @@ struct CoachView: View {
                 // A first preference may precede ScrollViewReader registering the restored rows.
                 // Retry that initial placement after layout settles, but never after user navigation.
                 for attempt in 0..<3 {
-                    do { try await Task.sleep(nanoseconds: 150_000_000) }
-                    catch { return }
-                    guard scrollFollow.canPositionInitialTranscript else { return }
-                    if attempt > 0, scrollFollow.isNearBottom { return }
+                    if attempt == 0 { await Task.yield() }
+                    else {
+                        do { try await Task.sleep(nanoseconds: 150_000_000) }
+                        catch { return }
+                    }
+                    guard !Task.isCancelled, scrollFollow.canPositionInitialTranscript else { return }
+                    if attempt > 0, lastTranscriptFrame.height > 0, scrollFollow.isNearBottom { return }
                     scrollToEnd(proxy)
                 }
             }
@@ -757,8 +766,8 @@ struct CoachView: View {
                 Label("Coach", systemImage: "sparkles")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.accentInk)
-                Markdown(message.text)
-                    .markdownTheme(.strand)
+                CoachReplyMarkdown(text: message.text)
+                    .equatable()
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -988,13 +997,18 @@ struct CoachView: View {
                 .focused($composerFocused)
                 .frame(minHeight: NoopMetrics.controlHeight, alignment: .center)
                 .padding(.leading, NoopMetrics.space2)
-                .onSubmit { send(draft) }
+                .onSubmit { send() }
                 .accessibilityLabel("Question")
             #if os(iOS)
             micButton
             #endif
             Button {
-                if coach.sending { coach.stopResponse() } else { send(draft) }
+                if coach.sending {
+                    stoppedResponse = true
+                    coach.stopResponse()
+                } else {
+                    send()
+                }
             } label: {
                 Image(systemName: coach.sending ? "stop.fill" : "arrow.up")
                     .font(StrandFont.headline)
@@ -1003,7 +1017,8 @@ struct CoachView: View {
                     .background(StrandPalette.accent, in: Circle())
             }
             .buttonStyle(LiquidPressStyle())
-            .disabled(!coach.sending && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(coach.sending ? stoppedResponse : draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .opacity(coach.sending && stoppedResponse ? NoopButtonMetrics.disabledOpacity : 1)
             .accessibilityLabel(coach.sending ? Text("Stop response") : Text("Send"))
         }
         .padding(NoopMetrics.space2)
@@ -1119,22 +1134,13 @@ struct CoachView: View {
         coach.connectCustom()
     }
 
-    private func send(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func send(_ suggestion: String? = nil) {
+        let trimmed = (suggestion ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !coach.sending else { return }
-        draft = ""
+        if suggestion == nil { draft = "" }
         composerFocused = false
         scrollFollow.showLatest()
         Task { await coach.send(trimmed) }
-    }
-
-    /// K14: Trigger a subtle haptic when the Coach reply arrives. On iOS, a light impact feedback.
-    /// macOS doesn't have an equivalent simple API, so it's a no-op there.
-    private func triggerReplyHaptic() {
-        #if os(iOS)
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
-        #endif
     }
 
     /// K8: Save a coach reply to the journal as a note, so it appears alongside other journal
@@ -1168,6 +1174,16 @@ struct CoachView: View {
 
     private func scrollToEnd(_ proxy: ScrollViewProxy) {
         proxy.scrollTo("coach.end", anchor: .bottom)
+    }
+}
+
+/// Parsing Markdown runs inside the row's body. Unchanged history skips that work while the
+/// active reply streams or the reader edits the draft.
+private struct CoachReplyMarkdown: View, Equatable {
+    let text: String
+
+    var body: some View {
+        Markdown(text).markdownTheme(.strand)
     }
 }
 

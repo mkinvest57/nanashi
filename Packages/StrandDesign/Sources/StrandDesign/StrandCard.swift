@@ -156,7 +156,7 @@ public struct StrandPressableButtonStyle: ButtonStyle {
                     .strokeBorder(StrandPalette.hairlineStrong, lineWidth: 1)
                     .opacity(pressed ? 1 : 0)
             )
-            .animation(StrandMotion.interactive, value: pressed)
+            .animation(StrandMotion.pressFeedback(pressed: pressed, reduced: reduceMotion), value: pressed)
             .contentShape(Rectangle())
     }
 }
@@ -184,7 +184,7 @@ public struct StrandPressableModifier: ViewModifier {
                     .strokeBorder(StrandPalette.hairlineStrong, lineWidth: 1)
                     .opacity(pressed ? 1 : 0)
             )
-            .animation(StrandMotion.interactive, value: pressed)
+            .animation(StrandMotion.pressFeedback(pressed: pressed, reduced: reduceMotion), value: pressed)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .updating($pressed) { _, state, _ in state = true }

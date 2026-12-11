@@ -57,14 +57,17 @@ struct CoachBriefWidgetView: View {
     let entry: CoachBriefEntry
 
     var body: some View {
-        switch family {
-        case .accessoryRectangular:
-            rectangular
-        case .accessoryInline:
-            inline
-        default:
-            small
+        Group {
+            switch family {
+            case .accessoryRectangular:
+                rectangular
+            case .accessoryInline:
+                inline
+            default:
+                small
+            }
         }
+        .widgetURL(CoachBriefWidgetLink.url)
     }
 
     // MARK: - Lock Screen: accessoryRectangular

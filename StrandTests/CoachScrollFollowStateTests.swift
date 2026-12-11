@@ -17,6 +17,18 @@ final class CoachScrollFollowStateTests: XCTestCase {
         XCTAssertFalse(observe(&state, distance: 0, content: 1_150), "Programmatic follow cannot loop")
     }
 
+    func testJumpAnimationUsesTheCurrentViewportAndHonorsReducedMotion() {
+        var state = CoachScrollFollowState()
+        XCTAssertFalse(state.animatesJumpToLatest(reduceMotion: false))
+        _ = observe(&state, distance: 300, viewport: 600)
+        XCTAssertTrue(state.animatesJumpToLatest(reduceMotion: false))
+        XCTAssertFalse(state.animatesJumpToLatest(reduceMotion: true))
+        _ = observe(&state, distance: 300, viewport: 250)
+        XCTAssertFalse(state.animatesJumpToLatest(reduceMotion: false), "The keyboard shortened the readable viewport")
+        _ = observe(&state, distance: 0)
+        XCTAssertFalse(state.animatesJumpToLatest(reduceMotion: false))
+    }
+
     func testReadingEarlierReplyStopsFollowAndStreamCannotReenableIt() {
         var state = CoachScrollFollowState()
         _ = observe(&state, distance: 0)

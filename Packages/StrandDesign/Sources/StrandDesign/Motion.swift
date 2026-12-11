@@ -12,6 +12,20 @@ public enum StrandMotion {
     /// Interactive spring — snappy, for direct manipulation (hover, press, sidebar slide).
     public static let interactive = Animation.interactiveSpring(response: 0.28, dampingFraction: 0.82, blendDuration: 0.1)
 
+    /// Travel between frequently used controls. The selection itself is committed on tap.
+    public static let selection = Animation.easeOut(duration: 0.20)
+    public static let disclosure = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.24)
+
+    public static func pressFeedback(pressed: Bool, reduced: Bool) -> Animation? {
+        guard !reduced else { return nil }
+        return .easeOut(duration: pressed ? 0.07 : 0.14)
+    }
+
+    /// Give the four command icons a short reading order on an explicit reveal.
+    public static func commandReveal(index: Int) -> Animation {
+        .easeOut(duration: 0.14).delay(Double(min(3, max(0, index))) * 0.018)
+    }
+
     /// Gentle spring — the house style for value changes (ring draw-in, gauges).
     /// spring(response: 0.5, damping: 0.8) per the brief.
     public static let gentle = Animation.spring(response: 0.5, dampingFraction: 0.8)

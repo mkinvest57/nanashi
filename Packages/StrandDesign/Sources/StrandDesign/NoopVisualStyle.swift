@@ -59,6 +59,20 @@ public enum NoopVisualStyle {
     public static let cardRadius: CGFloat = 24
     public static let compactRadius: CGFloat = 16
     public static let pillRadius: CGFloat = 999
+
+    /// Radius for a control inside a bordered panel. Padding starts at the inside of the stroke.
+    /// Beyond half the outer radius the control gradually recovers its own corner shape.
+    public static func nestedRadius(outer: CGFloat, padding: CGFloat,
+                                    border: CGFloat, preferred: CGFloat) -> CGFloat {
+        let radius = max(0, outer)
+        let inset = max(0, border) + max(0, padding)
+        let half = radius / 2
+        let independent = max(0, preferred)
+        guard half > 0 else { return independent }
+        if inset <= half { return radius - inset }
+        let progress = min(1, (inset - half) / half)
+        return half + (independent - half) * progress
+    }
     public static let pagePadding: CGFloat = 16
     public static let cardPadding: CGFloat = 16
     public static let itemGap: CGFloat = 12

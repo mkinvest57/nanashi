@@ -1,6 +1,47 @@
 import XCTest
+@testable import Strand
 
 final class WidgetSnapshotTests: XCTestCase {
+    @MainActor
+    func testLiveActivityTapDeliversOnlyThePulseAfterLaunchAndWhenAlreadyOpen() throws {
+        let router = NavRouter()
+        let link = try XCTUnwrap(LiveHeartRateActivityLink.url)
+        router.openActiveWorkout()
+        LiveHeartRateActivityLink.handle(link, openLiveHeartRate: router.openLiveHeartRate)
+        XCTAssertFalse(router.presentActiveWorkout)
+        XCTAssertNil(router.takePendingDestination(whenReady: false))
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .liveHeartRate)
+        XCTAssertNil(router.takePendingDestination(whenReady: true))
+
+        router.openCoach()
+        for address in ["noop://coach", "noop://import-health", "noop://oura/callback",
+                        "noop://live-heart-rate?startWorkout=1", "https://live-heart-rate"] {
+            LiveHeartRateActivityLink.handle(try XCTUnwrap(URL(string: address)), openLiveHeartRate: router.openLiveHeartRate)
+        }
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .coach)
+        LiveHeartRateActivityLink.handle(link, openLiveHeartRate: router.openLiveHeartRate)
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .liveHeartRate)
+        XCTAssertFalse(router.presentActiveWorkout)
+    }
+
+    @MainActor
+    func testColdCoachWidgetLinkWaitsForLaunchGatesAndIsDeliveredOnce() throws {
+        let router = NavRouter()
+        let link = try XCTUnwrap(CoachBriefWidgetLink.url)
+        CoachBriefWidgetLink.handle(link, openCoach: router.openCoach)
+        XCTAssertNil(router.takePendingDestination(whenReady: false))
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .coach)
+        XCTAssertNil(router.takePendingDestination(whenReady: true))
+
+        for address in ["noop://import-health", "noop://oura/callback", "https://coach"] {
+            CoachBriefWidgetLink.handle(try XCTUnwrap(URL(string: address)), openCoach: router.openCoach)
+        }
+        XCTAssertNil(router.requestedDestination)
+
+        CoachBriefWidgetLink.handle(link, openCoach: router.openCoach)
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .coach)
+    }
+
     func testAltStoreProvisionedGroupWinsOverBuildTimeIdentifier() {
         let configured = "group.com.noopapp.noop.staging"
         let remapped = configured + ".TEAM123456"

@@ -10,23 +10,28 @@ private extension View {
     func rootShellBoundary() -> AnyView { AnyView(self) }
 }
 
+/// Dedicated screenshot screens allow their own navigation and ignore Home Screen icon actions.
+enum ShellEntryMode {
+    case waitingForLaunchGates, ready, demo
+}
+
 /// iOS navigation shell. macOS uses a `NavigationSplitView` sidebar (`RootView`); on iPhone the
 /// natural analogue is a `TabView` with the most-used screens as tabs and everything else under a
 /// "More" list. Every screen is the same `StrandDesign`-built view the macOS app uses.
 struct RootTabView: View {
     @EnvironmentObject private var repo: Repository
-    let homeScreenQuickActionsEnabled: Bool
+    let entryMode: ShellEntryMode
     let initialTab: Int
 
-    init(homeScreenQuickActionsEnabled: Bool = true, initialTab: Int = 0) {
-        self.homeScreenQuickActionsEnabled = homeScreenQuickActionsEnabled
+    init(entryMode: ShellEntryMode = .ready, initialTab: Int = 0) {
+        self.entryMode = entryMode
         self.initialTab = initialTab
     }
 
     var body: some View {
         // The shell needs Repository only for explicit refresh actions. Passing its stable reference
         // through this boundary prevents every live sensor publication from invalidating all tabs.
-        NanashiTabShell(repo: repo, homeScreenQuickActionsEnabled: homeScreenQuickActionsEnabled,
+        NanashiTabShell(repo: repo, entryMode: entryMode,
                         initialTab: initialTab)
             .equatable()
     }
@@ -37,7 +42,7 @@ private struct NanashiTabShell: View, Equatable {
     let initialTab: Int
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.repo === rhs.repo && lhs.homeScreenQuickActionsEnabled == rhs.homeScreenQuickActionsEnabled
+        lhs.repo === rhs.repo && lhs.entryMode == rhs.entryMode
             && lhs.initialTab == rhs.initialTab
     }
     /// #1841: shared with Android by NAME and meaning, not by storage — the two platforms keep their own
@@ -61,7 +66,7 @@ private struct NanashiTabShell: View, Equatable {
     @EnvironmentObject private var liftSession: LiftSessionController
     /// External entry points must wait until the mandatory first-run gates have completed. The root owns
     /// that state; keeping it explicit here prevents this shell's window-level sheet from covering a gate.
-    let homeScreenQuickActionsEnabled: Bool
+    let entryMode: ShellEntryMode
 
     /// Cross-screen navigation requests (e.g. Live → "Manage devices"). Devices isn't a tab — it lives
     /// behind the More list — so a request presents it as a sheet, matching the quick-action screens.
@@ -80,6 +85,7 @@ private struct NanashiTabShell: View, Equatable {
     @State private var selectedTab: Int = 0
     @State private var activitySection: NanashiActivitySection = .sessions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var dockIsCompact = false
     @State private var keyboardVisible = false
     @State private var dockContentHeight = NoopColdGlassMetrics.dockCellHeight
@@ -107,10 +113,10 @@ private struct NanashiTabShell: View, Equatable {
     /// Today if they prefer it (keyed identically to the SettingsView toggle). Default ON.
     @AppStorage("noop.liquidTodayEnabled") private var liquidTodayEnabled = true
 
-    init(repo: Repository, homeScreenQuickActionsEnabled: Bool = true, initialTab: Int = 0) {
+    init(repo: Repository, entryMode: ShellEntryMode = .ready, initialTab: Int = 0) {
         self.repo = repo
         self.initialTab = initialTab
-        self.homeScreenQuickActionsEnabled = homeScreenQuickActionsEnabled
+        self.entryMode = entryMode
         _selectedTab = State(initialValue: min(4, max(0, initialTab)))
     }
 
@@ -136,16 +142,16 @@ private struct NanashiTabShell: View, Equatable {
     /// Keep one selection binding for the native containers and the source-derived dock.
     /// Re-selecting a tab retains the refresh / pop-to-root / scroll-to-top convention.
     private var nativeTabSelection: Binding<Int> {
-        Binding(
-            get: { selectedTab },
-            set: { tag in
-                if tag == selectedTab {
-                    reselectTab(tag)
-                } else {
-                    selectedTab = tag
-                }
-            }
-        )
+        Binding(get: { selectedTab }, set: selectTab)
+    }
+
+    private func selectTab(_ tag: Int) {
+        if tag == selectedTab {
+            reselectTab(tag)
+        } else {
+            selectedTab = tag
+            StrandHaptic.selection.play()
+        }
     }
 
     private func reselectTab(_ tag: Int) {
@@ -180,7 +186,7 @@ private struct NanashiTabShell: View, Equatable {
         }
         .tint(StrandPalette.accentInk)
         .toolbar(.hidden, for: .tabBar)
-        .environment(\.noopDockActiveTab, selectedTab)
+        .environment(\.noopDockActiveTab, bottomBarAutoHide && !voiceOverEnabled ? selectedTab : nil)
         .onPreferenceChange(NoopDockScrollOffsetKey.self) { sample in
             updateDockScroll(sample)
         }
@@ -195,6 +201,7 @@ private struct NanashiTabShell: View, Equatable {
         .onChangeCompat(of: tabPaths.map(\.count)) { _ in expandDock() }
         .onChangeCompat(of: scrollTop) { _ in expandDock() }
         .onChangeCompat(of: bottomBarAutoHide) { _ in expandDock() }
+        .onChangeCompat(of: voiceOverEnabled) { _ in expandDock() }
         .rootShellBoundary()
         .onChangeCompat(of: quickAction) { _ in expandDock() }
         .onChangeCompat(of: showDevices) { _ in expandDock() }
@@ -220,9 +227,6 @@ private struct NanashiTabShell: View, Equatable {
             }
         }
         .rootShellBoundary()
-        // Quick-action sheet presents with the calm easing (~0.42s) per the README sheet spec —
-        // the easing is applied where `quickAction` is set (see `presentQuickAction`), keeping the
-        // animation scoped to the sheet rather than the whole shell.
         .sheet(item: $quickAction) { action in
             quickActionDestination(action)
                 .environment(\.noopDockOwnsBottomInset, false)
@@ -240,73 +244,27 @@ private struct NanashiTabShell: View, Equatable {
                 .environment(\.noopDockOwnsBottomInset, false)
         }
         .rootShellBoundary()
-        // Honour a router request: Devices keeps its dedicated sheet; the v5 pillars route through the
-        // shared pillar sheet. Cleared so the same tap can fire again later.
-        .onChangeCompat(of: router.requestedDestination) { dest in
-            switch dest {
-            case .devices:
-                showDevices = true
-                router.requestedDestination = nil
-            case .insightsHub, .labBook, .fusedRecord, .rhythm, .alarms:
-                routedPillar = dest
-                router.requestedDestination = nil
-            case .coach:
-                // K3: Coach is now a top-level tab (tag 3) — switch to it directly instead of
-                // presenting it as a pillar sheet.
-                //
-                // Guarded on the master switch, because this route is reachable with Coach OFF. A brief
-                // notification already sitting in Notification Centre still calls `openCoach()` when it is
-                // tapped (StrandApp wires `onCoachBriefTapped` to it), and with no tab claiming tag 3 the
-                // wearer would land on a BLANK tab. Dropping the request leaves them where they were, which
-                // is the honest answer for a feature that is switched off.
-                guard coachEnabled else {
-                    router.requestedDestination = nil
-                    break
-                }
-                selectedTab = 3
-                router.requestedDestination = nil
-            case .trends:
-                // Preserve the legacy route: explicitly select Trends inside Activity.
-                activitySection = .trends
-                tabPaths[1] = NavigationPath()
-                selectedTab = 1
-                router.requestedDestination = nil
-            case .activeWorkout:
-                // The Today active-workout indicator opens Live through the quick-action Live sheet; once
-                // it's up, LiveView consumes the one-shot `presentActiveWorkout` flag and presents the
-                // in-exercise screen. Calm sheet easing, matching the other quick-action presents.
-                withAnimation(Self.sheetEase) { quickAction = .live }
-                router.requestedDestination = nil
-            case .liveSession:
-                // Live Sessions is presented from Today's own Start entry (a cover, not a routed sheet),
-                // so a deep-link lands on the Today tab where that entry lives.
-                selectedTab = 0
-                router.requestedDestination = nil
-            case .journal:
-                // The #627 Today journal widget opens the journal through the quick-action Journal sheet
-                // (InsightsView), matching the FAB's "Log journal" action. Calm sheet easing.
-                withAnimation(Self.sheetEase) { quickAction = .journal }
-                router.requestedDestination = nil
-            case nil:
-                break
-            }
+        .onChangeCompat(of: router.requestedDestination) { _ in
+            presentPendingDestinationIfPossible()
         }
         // A screen's top-bar "+" routes here: open the quick-action sheet, then clear the flag.
         .onChangeCompat(of: router.quickActionsRequested) { req in
             if req {
-                withAnimation(Self.sheetEase) { quickAction = .menu }
+                withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .menu }
                 router.quickActionsRequested = false
             }
         }
         // A cold-launch selection is already pending when this shell appears; a warm selection arrives
         // through the change callback. Both route through the same screens as the centre FAB.
         .onAppear {
+            presentPendingDestinationIfPossible()
             presentPendingHomeScreenQuickActionIfPossible()
         }
         .onChangeCompat(of: homeScreenQuickActions.pendingAction) { _ in
             presentPendingHomeScreenQuickActionIfPossible()
         }
-        .onChangeCompat(of: homeScreenQuickActionsEnabled) { _ in
+        .onChangeCompat(of: entryMode) { _ in
+            presentPendingDestinationIfPossible()
             presentPendingHomeScreenQuickActionIfPossible()
         }
         .rootShellBoundary()
@@ -328,10 +286,8 @@ private struct NanashiTabShell: View, Equatable {
                     .padding(.horizontal, NoopMetrics.screenHPadding)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            NanashiDock(selectedTab: selectedTab, coachEnabled: coachEnabled, isCompact: dockIsCompact) { tag in
-                if tag == selectedTab { reselectTab(tag) }
-                else { selectedTab = tag }
-            }
+            NanashiDock(selectedTab: selectedTab, coachEnabled: coachEnabled,
+                        isCompact: dockIsCompact, onSelect: selectTab)
         }
         .animation(reduceMotion ? nil : StrandMotion.interactive, value: liftSession.isActive)
         .background {
@@ -351,7 +307,7 @@ private struct NanashiTabShell: View, Equatable {
     }
 
     private func updateDockScroll(_ sample: NoopDockScrollSample?) {
-        guard #available(iOS 26.0, *), bottomBarAutoHide, let sample else { return }
+        guard #available(iOS 26.0, *), bottomBarAutoHide, !voiceOverEnabled, let sample else { return }
         guard let compact = dockScroll.compactState(for: sample), compact != dockIsCompact else { return }
         dockIsCompact = compact
     }
@@ -362,11 +318,51 @@ private struct NanashiTabShell: View, Equatable {
         dockIsCompact = false
     }
 
+    /// A widget or notification can arrive before the first render or while onboarding covers the shell.
+    /// Keep the request until this shell can present it, and consume it once across all launch callbacks.
+    private func presentPendingDestinationIfPossible() {
+        guard let destination = router.takePendingDestination(whenReady: entryMode != .waitingForLaunchGates) else { return }
+        switch destination {
+        case .devices:
+            showDevices = true
+        case .insightsHub, .labBook, .fusedRecord, .rhythm, .alarms:
+            routedPillar = destination
+        case .coach:
+            guard coachEnabled else { return }
+            tabPaths[3] = NavigationPath()
+            selectedTab = 3
+        case .trends:
+            activitySection = .trends
+            tabPaths[1] = NavigationPath()
+            selectedTab = 1
+        case .liveHeartRate:
+            // Navigate on the Explorer stack, which already owns the Live HR screen. The stack can
+            // receive the route while an old sheet is dismissing. Minimising a lift preserves its session.
+            quickAction = nil
+            showDevices = false
+            routedPillar = nil
+            if liftSession.isPresented { liftSession.isPresented = false }
+            var livePath = NavigationPath()
+            livePath.append(MoreDestination.live)
+            if tabPaths[4] != livePath { tabPaths[4] = livePath }
+            selectedTab = 4
+        case .activeWorkout:
+            // LiveView consumes the one-shot presentActiveWorkout flag when this sheet opens.
+            withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .live }
+        case .liveSession:
+            // The session entry lives on Today's root.
+            tabPaths[0] = NavigationPath()
+            selectedTab = 0
+        case .journal:
+            withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .journal }
+        }
+    }
+
     /// Mandatory launch gates defer an external action. Once the shell is available, an explicit Home
     /// Screen choice supersedes any ordinary shell sheet; choosing the already-open destination simply
     /// consumes the request and leaves that screen in place.
     private func presentPendingHomeScreenQuickActionIfPossible() {
-        guard homeScreenQuickActionsEnabled,
+        guard entryMode == .ready,
               let action = homeScreenQuickActions.pendingAction else { return }
 
         let destination: QuickAction = switch action {
@@ -376,7 +372,7 @@ private struct NanashiTabShell: View, Equatable {
         case .breathe: .breathe
         }
         homeScreenQuickActions.consume(action)
-        withAnimation(Self.sheetEase) {
+        withAnimation(reduceMotion ? nil : StrandMotion.disclosure) {
             showDevices = false
             routedPillar = nil
             quickAction = destination
@@ -400,7 +396,7 @@ private struct NanashiTabShell: View, Equatable {
                 case .trends: TrendsView()
                 // .activeWorkout routes through the quick-action Live sheet (handled above); this keeps the
                 // switch exhaustive and falls back to Live if it ever reaches the pillar host.
-                case .activeWorkout: LiveView()
+                case .activeWorkout, .liveHeartRate: LiveView()
                 // .liveSession routes to the Today tab (handled above — its Start entry owns the cover);
                 // this keeps the switch exhaustive and falls back to Today if it ever reaches the host.
                 case .liveSession: LiquidTodayView()
@@ -432,9 +428,6 @@ private struct NanashiTabShell: View, Equatable {
         }
     }
 
-    /// Calm-easing curve (cubic-bezier(0.22,1,0.36,1)) at the README sheet-present duration.
-    private static let sheetEase = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
-
     // MARK: - Quick-action sheet
 
     /// Routes a chosen quick action to the existing screen, or shows the action menu itself.
@@ -443,12 +436,8 @@ private struct NanashiTabShell: View, Equatable {
         switch action {
         case .menu:
             QuickActionSheet { picked in
-                // Swap the menu for the chosen destination on the next runloop so the sheet
-                // re-presents cleanly (avoids dismiss/re-present races). Calm easing on re-present.
-                quickAction = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(Self.sheetEase) { quickAction = picked }
-                }
+                // Changing the item identity lets SwiftUI finish replacing the sheet itself.
+                withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = picked }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.hidden)
@@ -561,7 +550,7 @@ private struct NanashiTabShell: View, Equatable {
             ScreenScaffold(title: "Explore", subtitle: "Everything else, one tap away",
                            onRefresh: { await repository.refresh() }, topBackground: liquidScaffoldSky()) {
                 MoreCommandIndex(expandedSectionsCSV: expandedSections) { action in
-                    withAnimation(revision.reduceMotion ? nil : Self.sheetEase) { quickAction = action }
+                    withAnimation(revision.reduceMotion ? nil : StrandMotion.disclosure) { quickAction = action }
                 }
             }
             .environment(\.nanashiPresenceScene, .explore)
@@ -622,28 +611,50 @@ private struct NanashiTabShell: View, Equatable {
 
 }
 
-/// One long-lived glass rail, adapted from 21st Pill Morph Tabs (7878).
-/// Its namespace and spring stay local: screen layout, charts and safe areas never join the animation.
+/// Pill Morph Tabs (21st 7878) and Dock Nav (19177). One glass plate travels behind fixed native buttons.
 private struct NanashiDock: View {
+    private struct Item: Identifiable {
+        let id: Int
+        let title: LocalizedStringKey
+        let icon: String
+    }
+
+    private static let allTabs = [
+        Item(id: 0, title: "Day", icon: "square.grid.2x2"),
+        Item(id: 2, title: "Sleep", icon: "moon"),
+        Item(id: 1, title: "Activity", icon: "figure.run"),
+        Item(id: 3, title: "Coach", icon: "sparkles"),
+        Item(id: 4, title: "Explore", icon: "square.grid.3x3")
+    ]
+    private static let tabsWithoutCoach = allTabs.filter { $0.id != 3 }
+
     let selectedTab: Int
     let coachEnabled: Bool
     let isCompact: Bool
     let onSelect: (Int) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var dockSelection
+    @Environment(\.layoutDirection) private var layoutDirection
 
-    /// Pill Morph Tabs (21st 7878, ruixen.ui): translucent rail and a spring-driven
-    /// glass selection. Dock Nav (19177) supplies the icon-led navigation structure.
-    /// Labels stay visible on touch; the five targets never change width.
+    private var inset: CGFloat { isCompact ? NoopMetrics.space1 : NoopMetrics.dockInset }
+
+    private var tabBarTrait: AccessibilityTraits {
+        if #available(iOS 17.0, *) { return .isTabBar }
+        return []
+    }
+
     var body: some View {
-        HStack(spacing: NoopMetrics.dockGap) {
-            dockItem(0, title: "Day", icon: "square.grid.2x2")
-            dockItem(2, title: "Sleep", icon: "moon")
-            dockItem(1, title: "Activity", icon: "figure.run")
-            if coachEnabled { dockItem(3, title: "Coach", icon: "sparkles") }
-            dockItem(4, title: "Explore", icon: "square.grid.3x3")
+        let tabs = coachEnabled ? Self.allTabs : Self.tabsWithoutCoach
+        HStack(spacing: 0) {
+            ForEach(tabs) { item in dockItem(item) }
         }
-        .padding(isCompact ? NoopMetrics.space1 : NoopMetrics.dockInset)
+        .background {
+            if let slot = tabs.firstIndex(where: { $0.id == selectedTab }) {
+                selectionPlate(slot: slot, count: tabs.count)
+            }
+        }
+        // Adjacent buttons share a touch boundary; only the plate is inset by half the optical gap.
+        .padding(.horizontal, inset - NoopMetrics.dockGap / 2)
+        .padding(.vertical, inset)
         .background(NoopPanelSurface(cornerRadius: NoopMetrics.space8, elevated: true))
         .frame(maxWidth: NoopColdGlassMetrics.dockWidth)
         .padding(.horizontal, NoopMetrics.screenHPadding)
@@ -656,42 +667,54 @@ private struct NanashiDock: View {
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: selectedTab)
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: isCompact)
         .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(tabBarTrait)
     }
 
-    private func dockItem(_ tag: Int, title: LocalizedStringKey, icon: String) -> some View {
-        let selected = selectedTab == tag
+    private func selectionPlate(slot: Int, count: Int) -> some View {
+        let rightToLeft = layoutDirection == .rightToLeft
+        return GeometryReader { proxy in
+            let bounds = NoopColdGlassMetrics.dockSelectionBounds(in: proxy.size, index: slot, count: count,
+                                                                  rightToLeft: rightToLeft)
+            let outerRadius = min(NoopMetrics.space8, proxy.size.height / 2 + inset)
+            let radius = NoopVisualStyle.nestedRadius(outer: outerRadius,
+                                                      padding: max(0, inset - NoopMetrics.lineWidth),
+                                                      border: NoopMetrics.lineWidth, preferred: NoopMetrics.space6)
+            NoopGlassControlSurface(cornerRadius: radius, isSelected: true)
+                .frame(width: bounds.width, height: bounds.height)
+                .position(x: bounds.midX, y: bounds.midY)
+                .animation(reduceMotion ? nil : StrandMotion.selection, value: selectedTab)
+        }
+        // Bounds are physical coordinates. The already-mirrored position must not be mirrored twice.
+        .environment(\.layoutDirection, .leftToRight)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func dockItem(_ item: Item) -> some View {
+        let selected = selectedTab == item.id
         return Button {
-            onSelect(tag)
+            onSelect(item.id)
         } label: {
             VStack(spacing: NoopMetrics.space1) {
-                Image(systemName: icon)
+                Image(systemName: item.icon)
                     .font(StrandFont.number(NoopMetrics.dockIconSize, weight: selected ? .semibold : .regular))
                     .frame(height: NoopMetrics.dockIconSize)
-                Text(title).font(StrandFont.overline)
+                Text(item.title).font(StrandFont.overline)
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
             .foregroundStyle(selected ? StrandPalette.textPrimary : StrandPalette.textSecondary)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: isCompact ? NoopButtonMetrics.minHitTarget : NoopColdGlassMetrics.dockCellHeight)
-            .contentShape(RoundedRectangle(cornerRadius: NoopMetrics.space6))
-            .background {
-                if selected {
-                    NoopGlassControlSurface(cornerRadius: NoopMetrics.space6, isSelected: true)
-                        .matchedGeometryEffect(id: "coldglass.dock.selection", in: dockSelection)
-                }
-            }
+            .frame(minWidth: NoopButtonMetrics.minHitTarget, maxWidth: .infinity,
+                   minHeight: isCompact ? NoopButtonMetrics.minHitTarget : NoopColdGlassMetrics.dockCellHeight)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
+        .buttonStyle(LiquidPressStyle())
+        .accessibilityLabel(Text(item.title))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("noop.dock.\(tag)")
-        .accessibilityShowsLargeContentViewer { Label(title, systemImage: icon) }
+        .accessibilityIdentifier("noop.dock.\(item.id)")
+        .accessibilityShowsLargeContentViewer { Label(item.title, systemImage: item.icon) }
     }
-
 }
 
 private struct NanashiDockHeightKey: PreferenceKey {
@@ -708,16 +731,12 @@ private struct MoreCommandIndex: View {
     @State private var filter: MoreRouteGroup?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var isFiltering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != nil }
-    private var matches: [MoreRouteEntry] {
-        MoreRouteEntry.all.filter { entry in
-            (filter == nil || filter == entry.group) &&
-                moreSearchMatches(query: query, title: entry.title, group: entry.group.title, sourceTitle: entry.titleKey)
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+        let searchText = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = MoreRouteEntry.sections(matching: searchText, filter: filter)
+        let expanded = MoreSectionPrefs.decode(expandedSectionsCSV)
+        let isFiltering = !searchText.isEmpty || filter != nil
+        return VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
             MoreQuickCommand(onPick: onQuickAction)
             VStack(alignment: .leading, spacing: NoopMetrics.space3) {
                 NoopLiquidGlassSearchField(text: $query, prompt: String(localized: "Search screens"))
@@ -750,8 +769,10 @@ private struct MoreCommandIndex: View {
                 .accessibilityIdentifier("noop.more.empty")
             } else {
                 ForEach(MoreRouteGroup.allCases) { group in
-                    let entries = matches.filter { $0.group == group }
-                    if !entries.isEmpty { routeGroup(group, entries: entries) }
+                    if let entries = matches[group] {
+                        routeGroup(group, entries: entries, isFiltering: isFiltering,
+                                   persistedOpen: expanded.contains(group.rawValue), searchText: searchText)
+                    }
                 }
             }
         }
@@ -773,8 +794,8 @@ private struct MoreCommandIndex: View {
         .accessibilityIdentifier("noop.more.filter.\(group?.rawValue.lowercased() ?? "all")")
     }
 
-    private func routeGroup(_ group: MoreRouteGroup, entries: [MoreRouteEntry]) -> some View {
-        let persistedOpen = MoreSectionPrefs.decode(expandedSectionsCSV).contains(group.rawValue)
+    private func routeGroup(_ group: MoreRouteGroup, entries: [MoreRouteEntry],
+                            isFiltering: Bool, persistedOpen: Bool, searchText: String) -> some View {
         let shown = isFiltering || persistedOpen
         return VStack(alignment: .leading, spacing: NoopMetrics.space2) {
             if isFiltering {
@@ -784,7 +805,7 @@ private struct MoreCommandIndex: View {
                 Button {
                     withAnimation(reduceMotion ? nil : StrandMotion.interactive) {
                         var expanded = MoreSectionPrefs.decode(expandedSectionsCSV)
-                        if persistedOpen { expanded.remove(group.rawValue) }
+                        if expanded.contains(group.rawValue) { expanded.remove(group.rawValue) }
                         else { expanded.insert(group.rawValue) }
                         expandedSectionsCSV = MoreSectionPrefs.encode(expanded)
                     }
@@ -809,7 +830,7 @@ private struct MoreCommandIndex: View {
                 NoopCard(padding: 0) {
                     VStack(spacing: 0) {
                         ForEach(entries) { entry in
-                            MoreRow(entry.title, entry.icon, entry.route, query: query)
+                            MoreRow(entry.title, entry.icon, entry.route, query: searchText)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
@@ -870,16 +891,30 @@ private struct MoreRouteEntry: Identifiable {
         .init(titleKey: "Power saving", icon: "battery.25", route: .powerSaving, group: .app),
         .init(titleKey: "Settings", icon: "gearshape.fill", route: .settings, group: .app)
     ]
-}
+    private static let byGroup = Dictionary(grouping: all, by: \.group)
 
-/// Match localized and source names so language changes do not make a route unfindable.
-private func moreSearchMatches(query: String, title: String, group: String, sourceTitle: String) -> Bool {
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    guard !needle.isEmpty else { return true }
-    return "\(title) \(group) \(sourceTitle)"
-        .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        .contains(needle)
+    /// The empty search uses the static route order without resolving the titles of closed groups.
+    static func sections(matching searchText: String, filter: MoreRouteGroup?) -> [MoreRouteGroup: [Self]] {
+        if searchText.isEmpty {
+            guard let filter else { return byGroup }
+            return byGroup[filter].map { [filter: $0] } ?? [:]
+        }
+
+        let locale = Locale.current
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let needle = searchText.folding(options: options, locale: locale)
+        var matches: [MoreRouteGroup: [Self]] = [:]
+        for group in MoreRouteGroup.allCases where filter == nil || group == filter {
+            let groupTitle = group.title
+            for entry in byGroup[group, default: []] {
+                let terms = "\(entry.title) \(groupTitle) \(entry.titleKey)"
+                if terms.folding(options: options, locale: locale).contains(needle) {
+                    matches[group, default: []].append(entry)
+                }
+            }
+        }
+        return matches
+    }
 }
 
 /// Tap-expanded command pill and action grid adapted from Command Menu (23173).
@@ -888,13 +923,16 @@ private struct MoreQuickCommand: View {
     let onPick: (QuickAction) -> Void
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var commandSelection
-    @State private var selectedAction: QuickAction?
+    @State private var hoveredAction: QuickAction?
+
+    private let actionRadius = NoopVisualStyle.nestedRadius(
+        outer: NoopMetrics.cardRadius, padding: NoopMetrics.space3 - NoopMetrics.lineWidth,
+        border: NoopMetrics.lineWidth, preferred: NoopVisualStyle.compactRadius)
 
     var body: some View {
         VStack(alignment: .leading, spacing: expanded ? NoopMetrics.space3 : 0) {
             Button {
-                withAnimation(reduceMotion ? nil : StrandMotion.interactive) { expanded.toggle() }
+                expanded.toggle()
             } label: {
                 HStack(spacing: NoopMetrics.space3) {
                     Image(systemName: "command")
@@ -923,44 +961,55 @@ private struct MoreQuickCommand: View {
                 }
                 .padding(.horizontal, NoopMetrics.space3)
                 .padding(.bottom, NoopMetrics.space3)
-                .transition(.opacity)
+                .transition(reduceMotion ? .identity : .asymmetric(
+                    insertion: .scale(scale: NoopButtonMetrics.pressedScale, anchor: .topLeading).combined(with: .opacity),
+                    removal: .opacity))
             }
         }
         .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
         .background(NoopPanelSurface(cornerRadius: expanded ? NoopMetrics.cardRadius : NoopMetrics.pillRadius))
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: expanded)
+        .animation(reduceMotion ? nil : StrandMotion.selection, value: expanded)
     }
 
     private func action(_ action: QuickAction, title: LocalizedStringKey, icon: String) -> some View {
         Button {
-            selectedAction = action
+            hoveredAction = nil
             expanded = false
             onPick(action)
         } label: {
             VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                Image(systemName: icon).font(StrandFont.headline).foregroundStyle(StrandPalette.accentInk)
+                CommandRevealIcon(name: icon, index: action.rawValue - QuickAction.live.rawValue)
                 Text(title).font(StrandFont.subhead.weight(.semibold)).foregroundStyle(StrandPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, minHeight: NoopMetrics.controlHeight, alignment: .leading)
             .padding(NoopMetrics.space3)
-            .background {
-                if selectedAction == action {
-                    RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius)
-                        .fill(StrandPalette.accentMuted)
-                        .matchedGeometryEffect(id: "more.command.selection", in: commandSelection)
-                } else {
-                    RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius).fill(StrandPalette.surfaceInset)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius))
+            .background(hoveredAction == action ? StrandPalette.accentMuted : StrandPalette.surfaceInset,
+                        in: RoundedRectangle(cornerRadius: actionRadius, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(LiquidPressStyle())
         .accessibilityIdentifier("noop.more.quickAction.\(action.rawValue)")
-        .onHover { hovering in selectedAction = hovering ? action : nil }
+        .onHover { hovering in hoveredAction = hovering ? action : nil }
     }
 }
 
+/// Only the icon settles in. The command's text and touch target are ready on insertion.
+private struct CommandRevealIcon: View {
+    let name: String
+    let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled = false
+
+    var body: some View {
+        Image(systemName: name)
+            .font(StrandFont.headline).foregroundStyle(StrandPalette.accentInk)
+            .rotationEffect(.degrees(settled || reduceMotion ? 0 : -6), anchor: .bottomLeading)
+            .animation(reduceMotion ? nil : StrandMotion.commandReveal(index: index), value: settled)
+            .onAppear { settled = true }
+            .accessibilityHidden(true)
+    }
+}
 
 /// Every screen the More index links to, as a `Hashable` value the tab's `NavigationPath` can carry
 /// (#198): a closure-destination push would bypass the path and be un-poppable on tab re-tap. The
@@ -1024,9 +1073,8 @@ private struct MoreRow: View {
     }
 
     private var titleText: Text {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty,
-              let match = title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else {
+        guard !query.isEmpty,
+              let match = title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else {
             return Text(title)
         }
         return Text(String(title[..<match.lowerBound])) +
@@ -1136,11 +1184,14 @@ private struct QuickActionSheet: View {
 
     /// Quiet icon-tile rows retain the source Preferences Card hierarchy (30553).
     private func row(_ title: LocalizedStringKey, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let tileRadius = NoopVisualStyle.nestedRadius(
+            outer: NoopVisualStyle.compactRadius, padding: NoopMetrics.space3 - NoopMetrics.lineWidth,
+            border: NoopMetrics.lineWidth, preferred: NoopMetrics.space3)
+        return Button(action: action) {
             HStack(spacing: NoopMetrics.space3) {
                 Image(systemName: icon).font(StrandFont.headline).foregroundStyle(tint)
                     .frame(width: NoopMetrics.controlHeight, height: NoopMetrics.controlHeight)
-                    .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopMetrics.space3))
+                    .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
                 Text(title).font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
                 Spacer(minLength: NoopMetrics.space2)
                 Image(systemName: "chevron.right").font(StrandFont.caption.weight(.semibold))

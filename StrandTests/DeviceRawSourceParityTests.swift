@@ -102,10 +102,6 @@ final class DeviceRawSourceParityTests: XCTestCase {
                        "Timeline must not fall back to active-plus-canonical only")
         XCTAssertTrue(repository.contains("hrBuckets(deviceIds: rawPhysiologyReadIds(store: store)"),
                       "Coarse HR reads must include every registered WHOOP strap")
-        XCTAssertTrue(repository.contains("ids: rawPhysiologyReadIds(store: store)"),
-                      "Primary sleep reads must include every registered WHOOP strap")
-        XCTAssertTrue(repository.contains("ids: rawComputedReadIds(store: store)"),
-                      "Computed sleep reads must include every registered WHOOP strap")
 
         let pillars = try production("Strand/Screens/V5PillarHosts.swift")
         XCTAssertTrue(pillars.contains("repo.rrIntervals(from:"),

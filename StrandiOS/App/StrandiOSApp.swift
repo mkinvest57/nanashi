@@ -347,6 +347,9 @@ struct StrandiOSApp: App {
                 .onOpenURL { url in
                     if url.host == "import-health" {
                         model.handleHealthImportURL(url)
+                    } else {
+                        CoachBriefWidgetLink.handle(url, openCoach: router.openCoach)
+                        LiveHeartRateActivityLink.handle(url, openLiveHeartRate: router.openLiveHeartRate)
                     }
                 }
                 .alert("Import Apple Health data?", isPresented: healthImportAlertPresented) {
@@ -531,9 +534,8 @@ private struct iOSRootView: View {
 
     private var shell: some View {
         ZStack {
-            RootTabView(homeScreenQuickActionsEnabled:
-                demoBypass || (onboarded && acceptedTerms == Terms.currentVersion
-                    && automaticLaunchSheetResolved))
+            RootTabView(entryMode: demoBypass || (onboarded && acceptedTerms == Terms.currentVersion
+                && automaticLaunchSheetResolved) ? .ready : .waitingForLaunchGates)
             if !onboarded && !demoBypass {
                 OnboardingWizard(onFinished: {
                     onboarded = true
@@ -632,11 +634,11 @@ enum DemoScreens {
     static var requested: AnyView? {
         guard let name = requestedName else { return nil }
         switch name {
-        case "shell": return AnyView(RootTabView(homeScreenQuickActionsEnabled: false))
-        case "shell-sleep": return AnyView(RootTabView(homeScreenQuickActionsEnabled: false, initialTab: 2))
-        case "shell-coach": return AnyView(RootTabView(homeScreenQuickActionsEnabled: false, initialTab: 3))
-        case "activity": return AnyView(RootTabView(homeScreenQuickActionsEnabled: false, initialTab: 1))
-        case "more": return AnyView(RootTabView(homeScreenQuickActionsEnabled: false, initialTab: 4))
+        case "shell": return AnyView(RootTabView(entryMode: .demo))
+        case "shell-sleep": return AnyView(RootTabView(entryMode: .demo, initialTab: 2))
+        case "shell-coach": return AnyView(RootTabView(entryMode: .demo, initialTab: 3))
+        case "activity": return AnyView(RootTabView(entryMode: .demo, initialTab: 1))
+        case "more": return AnyView(RootTabView(entryMode: .demo, initialTab: 4))
         case "coach": return AnyView(CoachView())
         case "onboarding": return AnyView(OnboardingWizard(onFinished: {}))
         case "terms": return AnyView(TermsGateView(onAccept: {}))

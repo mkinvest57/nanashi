@@ -26,6 +26,7 @@ final class NavRouter: ObservableObject {
         case fusedRecord
         case rhythm
         case trends
+        case liveHeartRate
         case activeWorkout
         case liveSession
         case journal
@@ -49,6 +50,13 @@ final class NavRouter: ObservableObject {
     /// The destination a screen has asked the shell to open, or nil once handled. Published so the
     /// active shell (macOS sidebar / iOS tab) reacts and routes itself, then resets this to nil.
     @Published var requestedDestination: Destination?
+
+    /// Leave early links pending through launch gates. Reading an already delivered link is a no-op.
+    func takePendingDestination(whenReady ready: Bool) -> Destination? {
+        guard ready, let pending = requestedDestination else { return nil }
+        requestedDestination = nil
+        return pending
+    }
 
     /// Set when a screen's top-bar "+" asks the shell to open the quick-action sheet (the sheet lives
     /// in the iOS shell). The shell presents it, then resets this to false.
@@ -80,6 +88,11 @@ final class NavRouter: ObservableObject {
     func openRhythm() { requestedDestination = .rhythm }
     /// Open the Trends screen (where a "new data" reading deep-links).
     func openTrends() { requestedDestination = .trends }
+    /// Showing the pulse supersedes an undelivered request to reopen the exercise screen.
+    func openLiveHeartRate() {
+        if presentActiveWorkout { presentActiveWorkout = false }
+        requestedDestination = .liveHeartRate
+    }
     /// Open the active workout: route to the Live surface AND raise the one-shot flag so `LiveView`
     /// presents the in-exercise screen even when the workout is already running, in one tap from the Today
     /// indicator card. The flag is consumed (and cleared) by `LiveView.consumeActiveWorkoutRequest()`.
