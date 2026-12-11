@@ -2,8 +2,8 @@
 # were all the same recurring pattern: new UI text lands without its German translation, or a
 # Kotlin literal never gets wired to stringResource() at all since Compose has no Xcode-style
 # auto-extraction). With the #453 backlog closed, Tools/i18n_audit.py --ci hard-fails on any
-# hardcoded/un-extracted UI literal or any missing German, Spanish, or French translation across
-# Android resources and all four Apple String Catalogs.
+# hardcoded/un-extracted UI literal or any missing focus-locale translation across
+# Android resources and each Apple target's String Catalog.
 # Pure Python + git, no Xcode/Gradle: runs in seconds on ubuntu-latest, independent of the
 # disabled-by-default app-build.yml / android.yml compile jobs.
 name: i18n Coverage

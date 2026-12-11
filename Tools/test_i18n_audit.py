@@ -12,6 +12,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import i18n_audit as ia
 
@@ -645,6 +646,35 @@ class AndroidLocalizedConcatenationAudit(unittest.TestCase):
     def test_commented_example_is_ignored(self):
         self.write('// uiString(R.string.old_prefix) + " tail"\n')
         self.assertEqual(self.findings(), [])
+
+
+class SwiftTargetCatalogs(unittest.TestCase):
+    def test_widget_and_host_check_the_resources_each_bundle_ships(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Use the production directory-to-catalog mapping against a small source tree.
+            catalogs = [([root / path.relative_to(ia.ROOT) for path in dirs],
+                         root / catalog.relative_to(ia.ROOT)) for dirs, catalog in ia.CATALOGS]
+            files = {
+                "StrandiOSWidgets/Panel.swift": 'Text("Widget caption")\nText("App caption")',
+                "StrandiOS/Panel.swift": 'Text("App caption")\nText("Widget caption")',
+                "StrandiOSShared/Panel.swift": 'Text("App caption")\nText("Widget caption")',
+                "StrandiOSWidgets/Localizable.xcstrings": json.dumps({"strings": {"Widget caption": {}}}),
+                "Strand/Resources/Localizable.xcstrings": json.dumps({"strings": {"App caption": {}}}),
+            }
+            for name, contents in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents, encoding="utf-8")
+            with patch.object(ia, "ROOT", root), patch.object(ia, "CATALOGS", catalogs):
+                findings, gaps = ia.scan_ios()
+                self.assertCountEqual(findings, [
+                    ("StrandiOSWidgets/Panel.swift", 2, "App caption"),
+                    ("StrandiOS/Panel.swift", 2, "Widget caption"),
+                    ("StrandiOSShared/Panel.swift", 1, "App caption"),
+                    ("StrandiOSShared/Panel.swift", 2, "Widget caption"),
+                ])
+                self.assertIn("StrandiOSWidgets/Localizable.xcstrings :: 'Widget caption'", gaps["fr"])
 
 
 class SwiftCustomLocalizedKeyCallSites(unittest.TestCase):
