@@ -14,6 +14,15 @@
       "iconURL": "https://nanashi-mk.vercel.app/icon.png",
       "versions": [
         {
+          "version": "12.1.3",
+          "buildVersion": "450",
+          "date": "2026-12-11T07:43:08Z",
+          "localizedDescription": "See the release notes for changes and verification.",
+          "downloadURL": "https://github.com/mkinvest57/nanashi/releases/download/v12.1.3/Nanashi-ios-v12.1.3-b450.ipa",
+          "size": 24420558,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "12.1.2",
           "buildVersion": "447",
           "date": "2026-11-25T18:08:44Z",

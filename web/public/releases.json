@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-25T18:08:44Z",
+  "updatedAt": "2026-12-11T07:43:08Z",
   "repository": "https://github.com/mkinvest57/nanashi",
   "latest": {
-    "version": "12.1.2",
-    "releaseURL": "https://github.com/mkinvest57/nanashi/releases/tag/v12.1.2",
-    "publishedAt": "2026-11-25T18:08:44Z",
-    "sourceCommit": "f6f3ea0d0aa5a7c1b95409866bc8689f0b8e6970",
+    "version": "12.1.3",
+    "releaseURL": "https://github.com/mkinvest57/nanashi/releases/tag/v12.1.3",
+    "publishedAt": "2026-12-11T07:43:08Z",
+    "sourceCommit": "c41d17e074914078c238b0449b9c9c764651f600",
     "ios": {
-      "version": "12.1.2",
-      "build": "447",
+      "version": "12.1.3",
+      "build": "450",
       "bundleIdentifier": "com.rayanmakhlouf.noopdev.noop",
       "minOSVersion": "16.0",
-      "size": 23793755,
-      "sha256": "d8b758e034c07dd4bebd02ed5c615a00f30cfea7d3ff38eada5591e3bfb5cfe1",
-      "downloadURL": "https://github.com/mkinvest57/nanashi/releases/download/v12.1.2/Nanashi-ios-v12.1.2-b447.ipa"
+      "size": 24420558,
+      "sha256": "69b60f7d203db8bb888822834102cebf178351b1759b39c9ca491010a9e08a46",
+      "downloadURL": "https://github.com/mkinvest57/nanashi/releases/download/v12.1.3/Nanashi-ios-v12.1.3-b450.ipa"
     },
     "android": {
-      "version": "12.1.2",
-      "build": "560",
+      "version": "12.1.3",
+      "build": "561",
       "applicationId": "com.rayanmakhlouf.nanashi",
       "minSDK": 26,
-      "size": 23240498,
-      "sha256": "e09351f68020c7f8009b60e9a2b18676578f82e881453d3bee60e55d16369aad",
+      "size": 23240502,
+      "sha256": "e8071c011bb46cc67177d152c1c64db7f329916ffaf1f4d37190db0ba6eca349",
       "signingCertificateSHA256": "87939a628a4968517c0eb9aa0349404dbb16f870de888dfcdc89f3572017bd36",
-      "downloadURL": "https://github.com/mkinvest57/nanashi/releases/download/v12.1.2/Nanashi-android-v12.1.2-b560.apk"
+      "downloadURL": "https://github.com/mkinvest57/nanashi/releases/download/v12.1.3/Nanashi-android-v12.1.3-b561.apk"
     }
   },
   "sideStore": {
