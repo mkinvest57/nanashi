@@ -227,9 +227,6 @@ private struct NanashiTabShell: View, Equatable {
             }
         }
         .rootShellBoundary()
-        // Quick-action sheet presents with the calm easing (~0.42s) per the README sheet spec —
-        // the easing is applied where `quickAction` is set (see `presentQuickAction`), keeping the
-        // animation scoped to the sheet rather than the whole shell.
         .sheet(item: $quickAction) { action in
             quickActionDestination(action)
                 .environment(\.noopDockOwnsBottomInset, false)
@@ -253,7 +250,7 @@ private struct NanashiTabShell: View, Equatable {
         // A screen's top-bar "+" routes here: open the quick-action sheet, then clear the flag.
         .onChangeCompat(of: router.quickActionsRequested) { req in
             if req {
-                withAnimation(Self.sheetEase) { quickAction = .menu }
+                withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .menu }
                 router.quickActionsRequested = false
             }
         }
@@ -340,13 +337,13 @@ private struct NanashiTabShell: View, Equatable {
             selectedTab = 1
         case .activeWorkout:
             // LiveView consumes the one-shot presentActiveWorkout flag when this sheet opens.
-            withAnimation(reduceMotion ? nil : Self.sheetEase) { quickAction = .live }
+            withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .live }
         case .liveSession:
             // The session entry lives on Today's root.
             tabPaths[0] = NavigationPath()
             selectedTab = 0
         case .journal:
-            withAnimation(reduceMotion ? nil : Self.sheetEase) { quickAction = .journal }
+            withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .journal }
         }
     }
 
@@ -364,7 +361,7 @@ private struct NanashiTabShell: View, Equatable {
         case .breathe: .breathe
         }
         homeScreenQuickActions.consume(action)
-        withAnimation(Self.sheetEase) {
+        withAnimation(reduceMotion ? nil : StrandMotion.disclosure) {
             showDevices = false
             routedPillar = nil
             quickAction = destination
@@ -420,9 +417,6 @@ private struct NanashiTabShell: View, Equatable {
         }
     }
 
-    /// Calm-easing curve (cubic-bezier(0.22,1,0.36,1)) at the README sheet-present duration.
-    private static let sheetEase = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
-
     // MARK: - Quick-action sheet
 
     /// Routes a chosen quick action to the existing screen, or shows the action menu itself.
@@ -432,7 +426,7 @@ private struct NanashiTabShell: View, Equatable {
         case .menu:
             QuickActionSheet { picked in
                 // Changing the item identity lets SwiftUI finish replacing the sheet itself.
-                withAnimation(reduceMotion ? nil : Self.sheetEase) { quickAction = picked }
+                withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = picked }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.hidden)
@@ -545,7 +539,7 @@ private struct NanashiTabShell: View, Equatable {
             ScreenScaffold(title: "Explore", subtitle: "Everything else, one tap away",
                            onRefresh: { await repository.refresh() }, topBackground: liquidScaffoldSky()) {
                 MoreCommandIndex(expandedSectionsCSV: expandedSections) { action in
-                    withAnimation(revision.reduceMotion ? nil : Self.sheetEase) { quickAction = action }
+                    withAnimation(revision.reduceMotion ? nil : StrandMotion.disclosure) { quickAction = action }
                 }
             }
             .environment(\.nanashiPresenceScene, .explore)

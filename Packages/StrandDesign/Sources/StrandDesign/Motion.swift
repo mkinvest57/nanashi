@@ -14,6 +14,7 @@ public enum StrandMotion {
 
     /// Travel between frequently used controls. The selection itself is committed on tap.
     public static let selection = Animation.easeOut(duration: 0.20)
+    public static let disclosure = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.24)
 
     public static func pressFeedback(pressed: Bool, reduced: Bool) -> Animation? {
         guard !reduced else { return nil }
