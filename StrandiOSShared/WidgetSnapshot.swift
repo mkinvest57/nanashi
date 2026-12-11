@@ -1,5 +1,14 @@
 import Foundation
 
+/// Shared by the widget that emits the link and the app that accepts it.
+enum CoachBriefWidgetLink {
+    static let url = URL(string: "noop://coach")
+
+    static func handle(_ incoming: URL, openCoach: () -> Void) {
+        if incoming == url { openCoach() }
+    }
+}
+
 /// Small, Codable glance snapshot shared between the iOS app and its widget/Live-Activity extension
 /// via an App Group. The app writes it; the widget reads it. Keeping it tiny avoids any cross-process
 /// database access — the widget never opens SQLite.
@@ -101,7 +110,6 @@ public struct WidgetSnapshot: Codable, Equatable {
         resolveSuiteName(infoDictionary: Bundle.main.infoDictionary ?? [:])
     }()
     public static let storageKey = "noop.widget.snapshot"
-    static let coachBriefURL = URL(string: "noop://coach")
 
     /// Resolve the App Group the current signature actually grants.
     ///

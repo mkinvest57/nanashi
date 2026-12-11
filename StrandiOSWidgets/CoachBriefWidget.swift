@@ -67,7 +67,7 @@ struct CoachBriefWidgetView: View {
                 small
             }
         }
-        .widgetURL(WidgetSnapshot.coachBriefURL)
+        .widgetURL(CoachBriefWidgetLink.url)
     }
 
     // MARK: - Lock Screen: accessoryRectangular

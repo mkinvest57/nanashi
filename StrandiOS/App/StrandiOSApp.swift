@@ -345,10 +345,10 @@ struct StrandiOSApp: App {
                 // HealthKit-free payload. Filter on the host so other future schemes don't trip the
                 // importer; macOS never registers the scheme so this stays iOS-only.
                 .onOpenURL { url in
-                    if url == WidgetSnapshot.coachBriefURL {
-                        router.openCoach()
-                    } else if url.host == "import-health" {
+                    if url.host == "import-health" {
                         model.handleHealthImportURL(url)
+                    } else {
+                        CoachBriefWidgetLink.handle(url, openCoach: router.openCoach)
                     }
                 }
                 .alert("Import Apple Health data?", isPresented: healthImportAlertPresented) {

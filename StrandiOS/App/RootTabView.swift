@@ -324,8 +324,7 @@ private struct NanashiTabShell: View, Equatable {
     /// A widget or notification can arrive before the first render or while onboarding covers the shell.
     /// Keep the request until this shell can present it, and consume it once across all launch callbacks.
     private func presentPendingDestinationIfPossible() {
-        guard entryMode != .waitingForLaunchGates, let destination = router.requestedDestination else { return }
-        router.requestedDestination = nil
+        guard let destination = router.takePendingDestination(whenReady: entryMode != .waitingForLaunchGates) else { return }
         switch destination {
         case .devices:
             showDevices = true

@@ -50,6 +50,13 @@ final class NavRouter: ObservableObject {
     /// active shell (macOS sidebar / iOS tab) reacts and routes itself, then resets this to nil.
     @Published var requestedDestination: Destination?
 
+    /// Leave early links pending through launch gates. Reading an already delivered link is a no-op.
+    func takePendingDestination(whenReady ready: Bool) -> Destination? {
+        guard ready, let pending = requestedDestination else { return nil }
+        requestedDestination = nil
+        return pending
+    }
+
     /// Set when a screen's top-bar "+" asks the shell to open the quick-action sheet (the sheet lives
     /// in the iOS shell). The shell presents it, then resets this to false.
     @Published var quickActionsRequested = false

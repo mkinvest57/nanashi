@@ -1,6 +1,25 @@
 import XCTest
+@testable import Strand
 
 final class WidgetSnapshotTests: XCTestCase {
+    @MainActor
+    func testColdCoachWidgetLinkWaitsForLaunchGatesAndIsDeliveredOnce() throws {
+        let router = NavRouter()
+        let link = try XCTUnwrap(CoachBriefWidgetLink.url)
+        CoachBriefWidgetLink.handle(link, openCoach: router.openCoach)
+        XCTAssertNil(router.takePendingDestination(whenReady: false))
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .coach)
+        XCTAssertNil(router.takePendingDestination(whenReady: true))
+
+        for address in ["noop://import-health", "noop://oura/callback", "https://coach"] {
+            CoachBriefWidgetLink.handle(try XCTUnwrap(URL(string: address)), openCoach: router.openCoach)
+        }
+        XCTAssertNil(router.requestedDestination)
+
+        CoachBriefWidgetLink.handle(link, openCoach: router.openCoach)
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .coach)
+    }
+
     func testAltStoreProvisionedGroupWinsOverBuildTimeIdentifier() {
         let configured = "group.com.noopapp.noop.staging"
         let remapped = configured + ".TEAM123456"

@@ -259,6 +259,7 @@ final class Repository: ObservableObject {
         let trimmed = id.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, trimmed != deviceId else { return false }
         deviceId = trimmed
+        dashboardDeviceGeneration &+= 1
         return true
     }
 
@@ -276,11 +277,15 @@ final class Repository: ObservableObject {
     /// data", and historical timelines must not orphan their retained samples. The active id remains first
     /// even for a non-WHOOP provider, preserving the pre-multi-strap cross-provider path.
     private func rawPhysiologyReadIds(store: WhoopStore) -> [String] {
+        Self.rawPhysiologyReadIds(store: store, activeDeviceId: deviceId)
+    }
+
+    nonisolated private static func rawPhysiologyReadIds(store: WhoopStore, activeDeviceId: String) -> [String] {
         let paired = (try? DeviceRegistryStore(dbQueue: store.registryWriter).all()) ?? []
         let registeredWhoops = paired.filter {
             $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame
         }.map(\.id)
-        return Self.rawWhoopSourceIds(activeDeviceId: deviceId, registeredWhoopIds: registeredWhoops)
+        return Self.rawWhoopSourceIds(activeDeviceId: activeDeviceId, registeredWhoopIds: registeredWhoops)
     }
 
     /// Every namespace the Workouts list reads a row out of, in read order, duplicates collapsed.
@@ -331,8 +336,8 @@ final class Repository: ObservableObject {
         }
     }
 
-    private func rawComputedReadIds(store: WhoopStore) -> [String] {
-        rawPhysiologyReadIds(store: store).map { $0.hasSuffix("-noop") ? $0 : $0 + "-noop" }
+    private func rawComputedReadIds(_ rawIds: [String]) -> [String] {
+        rawIds.map { $0.hasSuffix("-noop") ? $0 : $0 + "-noop" }
     }
 
     // Each helper reads the SAME store query across `importedReadIds` (active strap + canonical "my-whoop")
@@ -493,7 +498,8 @@ final class Repository: ObservableObject {
     /// Computed ("-noop") sleep sessions across every registered WHOOP source, keeping ALL sessions per day
     /// and collapsing near-identical nights recorded under different computed siblings.
     private func unionComputedSleepSessions(store: WhoopStore, from: Int, to: Int, limit: Int = 4000) async -> [CachedSleepSession] {
-        Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawComputedReadIds(store: store), from: from, to: to, limit: limit))
+        let ids = rawComputedReadIds(rawPhysiologyReadIds(store: store))
+        return Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: ids, from: from, to: to, limit: limit))
     }
 
     /// ALL sleep blocks across `ids` for a ts range, concatenated (NOT collapsed to one per day, used by
@@ -865,6 +871,7 @@ final class Repository: ObservableObject {
     private lazy var dashboardRefresh = DashboardRefreshQueue { [weak self] in
         await self?.readDashboard()
     }
+    private var dashboardDeviceGeneration = 0
 
     /// #849: the `refreshSeq` value at which Today last ran its heavy history-wide reload (the ~40 reads +
     /// per-day raw-HR pass). Lives HERE, on the long-lived Repository, not in TodayView's `@State`, so it
@@ -939,7 +946,8 @@ final class Repository: ObservableObject {
 
     private func readDashboard() async {
         guard let store = await ensureStore() else { return }
-        let readDeviceId = deviceId
+        let generation = dashboardDeviceGeneration
+        let activeId = deviceId
         let nDays = 4000
         let now = Date()
         let fromDay = Self.dayString(now.addingTimeInterval(-Double(nDays) * 86_400))
@@ -954,8 +962,13 @@ final class Repository: ObservableObject {
         let computed = await unionComputedDailyMetrics(store: store, from: fromDay, to: toDay)
         let apple = (try? await store.dailyMetrics(deviceId: Self.appleHealthSource, from: fromDay, to: toDay)) ?? []
         let activityFile = (try? await store.dailyMetrics(deviceId: Self.activityFileSource, from: fromDay, to: toDay)) ?? []
-        let importedBlocks = await unionRawSleepBlocks(store: store, ids: rawPhysiologyReadIds(store: store), from: lo, to: hi)
-        let computedBlocks = await unionRawSleepBlocks(store: store, ids: rawComputedReadIds(store: store), from: lo, to: hi)
+        // The registry uses synchronous SQLite. Read it once off the main actor so a
+        // busy writer cannot block the UI, and both sleep streams use the same devices.
+        let rawIds = await Task.detached(priority: .utility) {
+            Self.rawPhysiologyReadIds(store: store, activeDeviceId: activeId)
+        }.value
+        let importedBlocks = await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi)
+        let computedBlocks = await unionRawSleepBlocks(store: store, ids: rawComputedReadIds(rawIds), from: lo, to: hi)
 
         // #2525: the Charge baselines' inputs, read on the main actor before detaching: today's local day
         // (the same local-calendar key the engine anchors its fold on) and the two recalibration epochs the
@@ -970,7 +983,7 @@ final class Repository: ObservableObject {
         let cons = await unionMetricSeries(store: store, key: "sleep_consistency", from: fromDay, to: toDay)
         let need = await unionMetricSeries(store: store, key: "sleep_need_min", from: fromDay, to: toDay)
         let debt = await unionMetricSeries(store: store, key: "sleep_debt_min", from: fromDay, to: toDay)
-        guard !dashboardRefresh.hasPendingRequest, deviceId == readDeviceId else { return }
+        guard generation == dashboardDeviceGeneration else { return }
 
         // Merge + sort OFF the main actor (FIX 3): the figures build, the two O(n log n) daily/sleep merges,
         // the source-row sort, and the freshness counts are all pure over the rows just read, so they run in
@@ -1005,9 +1018,9 @@ final class Repository: ObservableObject {
                                                  importedSleeps: impSleep, computedSleeps: compSleep))
         }.value
 
-        // A write or a strap switch during the off-actor merge supersedes these rows.
-        // All waiting callers observe the trailing pass before returning.
-        guard !dashboardRefresh.hasPendingRequest, deviceId == readDeviceId else { return }
+        // The active strap can change while the queries or the off-actor merge run.
+        // Its own queued refresh publishes after this one, even for an A → B → A switch.
+        guard generation == dashboardDeviceGeneration else { return }
 
         // DIFF before publishing (FIX 3): if this refresh produced byte-identical caches AND we've already
         // loaded once, skip the re-publish and the `refreshSeq` bump entirely , assigning an equal value to
@@ -1390,7 +1403,7 @@ final class Repository: ObservableObject {
         let now = Int(Date().timeIntervalSince1970)
         let lo = now - days * 86_400, hi = now + 86_400
         let rawIds = rawPhysiologyReadIds(store: store)
-        let rawComputedIds = rawComputedReadIds(store: store)
+        let rawComputedIds = rawComputedReadIds(rawIds)
         // UNION the active strap + canonical (imported) and their computed siblings, keeping ALL blocks (not
         // one per day, this view expands split sleeps), but collapsing a night recorded under BOTH union
         // ids even when the recorded bounds differ slightly.
@@ -1416,7 +1429,7 @@ final class Repository: ObservableObject {
     func sessionMotions(sessions: [CachedSleepSession]) async -> [Int: [Double]] {
         guard !sessions.isEmpty, let store = await ensureStore() else { return [:] }
         let rawIds = rawPhysiologyReadIds(store: store)
-        let computedIds = rawComputedReadIds(store: store)
+        let computedIds = rawComputedReadIds(rawIds)
         let starts = sessions.map(\.startTs)
         let lo = starts.min() ?? 0
         let hi = starts.max() ?? 0
@@ -1511,7 +1524,7 @@ final class Repository: ObservableObject {
         // Use the SAME all-registered-WHOOP source set as allSleepSessions. Otherwise a removed/replaced
         // strap's visible retained nights would not teach the selector that chooses their main block.
         let rawIds = rawPhysiologyReadIds(store: store)
-        let rawComputedIds = rawComputedReadIds(store: store)
+        let rawComputedIds = rawComputedReadIds(rawIds)
         let imported = Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawIds, from: lo, to: hi))
         let computed = Self.dedupBlocks(await unionRawSleepBlocks(store: store, ids: rawComputedIds, from: lo, to: hi))
         let offsetSec = TimeZone.current.secondsFromGMT()

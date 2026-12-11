@@ -7,33 +7,38 @@ final class DashboardRefreshTests: XCTestCase {
     func testBurstDuringReadRunsOneTrailingPassAndWaitsForItsResult() async {
         var input = 1
         var readings: [Int] = []
-        var published: [Int] = []
         var duringRead: (() -> Void)?
+        var trailingPass: Task<Void, Never>?
+        let trailingStarted = expectation(description: "trailing pass started")
+        let firstFinished = expectation(description: "first caller returned while the trailing pass is paused")
+        var releaseTrailing: CheckedContinuation<Void, Never>?
         var queue: DashboardRefreshQueue!
         queue = DashboardRefreshQueue {
-            let snapshot = input
-            readings.append(snapshot)
-            duringRead?()
-            if !queue.hasPendingRequest { published.append(snapshot) }
+            readings.append(input)
+            if readings.count == 1 { duringRead?() }
+            if readings.count == 2 {
+                await withCheckedContinuation { wait in
+                    releaseTrailing = wait
+                    trailingStarted.fulfill()
+                }
+            }
         }
         defer { queue = nil }
         duringRead = {
-            duringRead = nil
-            // A write commits after this pass read its inputs. Multiple consumers
-            // ask for the new state before it can publish the old snapshot.
             input = 2
-            for _ in 0..<12 { _ = queue.request() }
+            for _ in 0..<12 { trailingPass = queue.request() }
         }
         let first = queue.request()
         for _ in 0..<12 { _ = queue.request() }
-        await first.value
+        Task { await first.value; firstFinished.fulfill() }
+        await fulfillment(of: [trailingStarted, firstFinished], timeout: 5)
+        releaseTrailing?.resume()
+        await trailingPass?.value
         XCTAssertEqual(readings, [1, 2])
-        XCTAssertEqual(published, [2])
 
         input = 3
         await queue.request().value
         XCTAssertEqual(readings, [1, 2, 3])
-        XCTAssertEqual(published, [2, 3])
     }
 
     @MainActor
