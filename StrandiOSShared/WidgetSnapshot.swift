@@ -9,6 +9,15 @@ enum CoachBriefWidgetLink {
     }
 }
 
+/// One URL for both the Lock Screen and Dynamic Island presentations of the live pulse.
+enum LiveHeartRateActivityLink {
+    static let url = URL(string: "noop://live-heart-rate")
+
+    static func handle(_ incoming: URL, openLiveHeartRate: () -> Void) {
+        if incoming == url { openLiveHeartRate() }
+    }
+}
+
 /// Small, Codable glance snapshot shared between the iOS app and its widget/Live-Activity extension
 /// via an App Group. The app writes it; the widget reads it. Keeping it tiny avoids any cross-process
 /// database access — the widget never opens SQLite.

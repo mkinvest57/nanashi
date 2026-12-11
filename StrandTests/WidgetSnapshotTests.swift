@@ -3,6 +3,28 @@ import XCTest
 
 final class WidgetSnapshotTests: XCTestCase {
     @MainActor
+    func testLiveActivityTapDeliversOnlyThePulseAfterLaunchAndWhenAlreadyOpen() throws {
+        let router = NavRouter()
+        let link = try XCTUnwrap(LiveHeartRateActivityLink.url)
+        router.openActiveWorkout()
+        LiveHeartRateActivityLink.handle(link, openLiveHeartRate: router.openLiveHeartRate)
+        XCTAssertFalse(router.presentActiveWorkout)
+        XCTAssertNil(router.takePendingDestination(whenReady: false))
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .liveHeartRate)
+        XCTAssertNil(router.takePendingDestination(whenReady: true))
+
+        router.openCoach()
+        for address in ["noop://coach", "noop://import-health", "noop://oura/callback",
+                        "noop://live-heart-rate?startWorkout=1", "https://live-heart-rate"] {
+            LiveHeartRateActivityLink.handle(try XCTUnwrap(URL(string: address)), openLiveHeartRate: router.openLiveHeartRate)
+        }
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .coach)
+        LiveHeartRateActivityLink.handle(link, openLiveHeartRate: router.openLiveHeartRate)
+        XCTAssertEqual(router.takePendingDestination(whenReady: true), .liveHeartRate)
+        XCTAssertFalse(router.presentActiveWorkout)
+    }
+
+    @MainActor
     func testColdCoachWidgetLinkWaitsForLaunchGatesAndIsDeliveredOnce() throws {
         let router = NavRouter()
         let link = try XCTUnwrap(CoachBriefWidgetLink.url)

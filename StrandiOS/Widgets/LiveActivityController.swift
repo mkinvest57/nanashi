@@ -45,9 +45,9 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
     private var standsAside: () -> Bool = { false }
     private var cancellables: Set<AnyCancellable> = []
     private var lastPush: Date = .distantPast
-    /// What the banner was last pushed with, so an unchanged banner is not pushed again
-    /// (`LiveHRBannerPushPolicy`). Nil until this controller pushes, and again once it ends the activity.
+    /// Last pushed headline, with the optional trace stripped so it cannot change the push cadence.
     private var shownState: NOOPActivityAttributes.ContentState?
+    private var pulseHistory = LiveActivityPulseHistory()
     /// Cached `ActivityAuthorizationInfo` — `update` runs at ~1 Hz off the live HR stream, and
     /// instantiating this system bridge per tick is needless allocation. ActivityKit's auth status
     /// only changes via Settings, so caching for the controller's lifetime is safe.
@@ -69,7 +69,7 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
     /// its list neither asks again nor logs it twice.
     private var removing: Set<String> = []
     /// How long after the last push iOS treats the banner as fresh; after that the banner draws the dash
-    /// (`NOOPLiveActivity.shownBpm`). A WHOOP 5.0 taken off the wrist goes quiet, and with nothing arriving iOS
+    /// (`NanashiPulseData.reading`). A WHOOP 5.0 taken off the wrist goes quiet, and with nothing arriving iOS
     /// suspends NOOP, so no timer of NOOP's can clear the number: iOS's own stale date is what does it, in at most
     /// this long (a tester's log, 23 Sep 2026). A steady number is re-pushed once half of this has passed
     /// (`LiveHRBannerPushPolicy`), so a banner fed by a worn strap never goes stale.
@@ -80,13 +80,32 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
     /// shortcut's never does), while a banner the previous run left on the Lock Screen is there to be picked up and
     /// fed from the first reading. Called once, from the app's `init`, like the Lift Log's own resume.
     func follow(_ model: AppModel, standsAside: @escaping () -> Bool) {
+        cancellables.removeAll()
+        pulseHistory.reset()
         self.model = model
         self.standsAside = standsAside
         // Refreshed once a change has landed, never from inside it (`LiveHRBannerInputs`). AppModel's median (`bpm`)
         // is an input in its own right: it moves on the R-R alone, and a clear that reached it that way refreshed
         // nothing, so the banner kept the last number until iOS's stale date drew the dash.
-        LiveHRBannerInputs.settled([model.live.$heartRate.map { _ in () }.eraseToAnyPublisher(),
-                                    model.live.$connected.map { _ in () }.eraseToAnyPublisher(),
+        // The initial @Published replay, median changes, and foreground callbacks are not sensor
+        // receipts. Some straps suppress equal readings upstream; leave those points unobserved.
+        let measurements = model.live.$heartRate.dropFirst().handleEvents(receiveOutput: { [weak self, weak model] bpm in
+            guard let self, let model else { return }
+            if model.live.connected {
+                pulseHistory.receive(bpm, from: model.deviceRegistry?.activeDeviceId ?? model.repo.deviceId, at: Date())
+            } else {
+                pulseHistory.reset()
+            }
+        })
+        let link = model.live.$connected.handleEvents(receiveOutput: { [weak self] connected in
+            if !connected { self?.pulseHistory.reset() }
+        })
+        // Clear synchronously on every real switch, including A → B → A between two measurements.
+        model.$deviceRegistry.compactMap { $0?.$activeDeviceId }.switchToLatest()
+            .sink { [weak self] id in self?.pulseHistory.selectSource(id) }
+            .store(in: &cancellables)
+        LiveHRBannerInputs.settled([measurements.map { _ in () }.eraseToAnyPublisher(),
+                                    link.map { _ in () }.eraseToAnyPublisher(),
                                     model.$bpm.map { _ in () }.eraseToAnyPublisher()])
             .sink { [weak self] in self?.refreshBanner() }
             .store(in: &cancellables)
@@ -130,7 +149,7 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
     /// `staleAfter`).
     private func update(bpm: Int?, recovery: Int?, connected: Bool, standsAside: Bool, appActive: Bool,
                         effort: Int?) {
-        guard authInfo.areActivitiesEnabled else { return }
+        guard authInfo.areActivitiesEnabled else { pulseHistory.reset(); return }
 
         // A banner iOS ended (after about eight hours) or the user swiped away is gone: forget it, so the next time
         // NOOP is on screen it starts one again rather than pushing to nothing. (One NOOP is ending is not gone yet.)
@@ -162,6 +181,7 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
         // The switch (#336) and the gym banner on screen end it; nothing that passes does (`LiveHRBannerLifecycle`).
         let now = Date()
         let switchOn = UnitPrefs.liveActivityEnabled()
+        if !switchOn || standsAside || !connected || bpm == nil { pulseHistory.reset() }
         let age = startedAt.map { now.timeIntervalSince($0) }
         let step = LiveHRBannerLifecycle.step(
             switchOn: switchOn, standsAside: standsAside, linkUp: connected,
@@ -180,8 +200,17 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
         // Link down: the dash, never the last number (`bonded` stays true across a disconnect, and keying off it once
         // left a fabricated "live" HR standing). No timed end: a timer in a suspended app fires at its next wake,
         // which is typically the strap coming back — exactly when the banner should stay.
-        let state = NOOPActivityAttributes.ContentState(bpm: connected ? bpm : nil, recovery: recovery,
-                                                        bonded: connected, effort: effort)
+        var state = NOOPActivityAttributes.ContentState(bpm: connected ? bpm : nil, recovery: recovery,
+                                                       bonded: connected, effort: effort)
+        if step == .push {
+            guard LiveHRBannerPushPolicy.due(shown: shownState, next: state, reading: \.bpm,
+                                             sinceLastPush: now.timeIntervalSince(lastPush),
+                                             staleAfter: Self.staleAfter) else { return }
+        }
+        if let model {
+            let source = model.deviceRegistry?.activeDeviceId ?? model.repo.deviceId
+            state.recentPulse = pulseHistory.recent(from: source, at: now)
+        }
 
         if step == .renew, activity != nil {
             // The fresh banner first, then the old one goes, so the Lock Screen is never without one; if iOS refuses
@@ -194,12 +223,9 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
         } else if let activity {
             // The number giving way to the dash (the strap off the wrist, the link dropping) is pushed at once: no
             // tick follows it, so a push skipped for spacing would leave the last number standing.
-            guard LiveHRBannerPushPolicy.due(shown: shownState, next: state, reading: \.bpm,
-                                             sinceLastPush: now.timeIntervalSince(lastPush),
-                                             staleAfter: Self.staleAfter) else { return }
             if let shown = shownState, (shown.bpm == nil) != (state.bpm == nil) { logReading(state) }
             lastPush = now
-            shownState = state
+            shownState = state.withoutPulseTrace
             let staleDate = now.addingTimeInterval(Self.staleAfter)
             Task { await activity.update(ActivityContent(state: state, staleDate: staleDate)) }
         } else if start(state, at: now) {
@@ -242,7 +268,7 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
             startedAt = now
             UserDefaults.standard.set([started.id: now.timeIntervalSince1970], forKey: Self.startedKey)
             lastPush = now
-            shownState = state
+            shownState = state.withoutPulseTrace
             refusalLogged = false
             return true
         } catch {
@@ -294,6 +320,7 @@ private final class SupportedLiveActivityController: LiveActivityDriving {
         }
         self.activity = nil
         shownState = nil
+        pulseHistory.reset()
         startedAt = nil
         isEnding = false
     }

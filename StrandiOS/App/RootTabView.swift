@@ -335,6 +335,17 @@ private struct NanashiTabShell: View, Equatable {
             activitySection = .trends
             tabPaths[1] = NavigationPath()
             selectedTab = 1
+        case .liveHeartRate:
+            // Navigate on the Explorer stack, which already owns the Live HR screen. The stack can
+            // receive the route while an old sheet is dismissing. Minimising a lift preserves its session.
+            quickAction = nil
+            showDevices = false
+            routedPillar = nil
+            if liftSession.isPresented { liftSession.isPresented = false }
+            var livePath = NavigationPath()
+            livePath.append(MoreDestination.live)
+            if tabPaths[4] != livePath { tabPaths[4] = livePath }
+            selectedTab = 4
         case .activeWorkout:
             // LiveView consumes the one-shot presentActiveWorkout flag when this sheet opens.
             withAnimation(reduceMotion ? nil : StrandMotion.disclosure) { quickAction = .live }
@@ -385,7 +396,7 @@ private struct NanashiTabShell: View, Equatable {
                 case .trends: TrendsView()
                 // .activeWorkout routes through the quick-action Live sheet (handled above); this keeps the
                 // switch exhaustive and falls back to Live if it ever reaches the pillar host.
-                case .activeWorkout: LiveView()
+                case .activeWorkout, .liveHeartRate: LiveView()
                 // .liveSession routes to the Today tab (handled above — its Start entry owns the cover);
                 // this keeps the switch exhaustive and falls back to Today if it ever reaches the host.
                 case .liveSession: LiquidTodayView()

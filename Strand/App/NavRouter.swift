@@ -26,6 +26,7 @@ final class NavRouter: ObservableObject {
         case fusedRecord
         case rhythm
         case trends
+        case liveHeartRate
         case activeWorkout
         case liveSession
         case journal
@@ -87,6 +88,11 @@ final class NavRouter: ObservableObject {
     func openRhythm() { requestedDestination = .rhythm }
     /// Open the Trends screen (where a "new data" reading deep-links).
     func openTrends() { requestedDestination = .trends }
+    /// Showing the pulse supersedes an undelivered request to reopen the exercise screen.
+    func openLiveHeartRate() {
+        if presentActiveWorkout { presentActiveWorkout = false }
+        requestedDestination = .liveHeartRate
+    }
     /// Open the active workout: route to the Live surface AND raise the one-shot flag so `LiveView`
     /// presents the in-exercise screen even when the workout is already running, in one tap from the Today
     /// indicator card. The flag is consumed (and cleared) by `LiveView.consumeActiveWorkoutRequest()`.

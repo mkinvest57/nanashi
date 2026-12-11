@@ -349,6 +349,7 @@ struct StrandiOSApp: App {
                         model.handleHealthImportURL(url)
                     } else {
                         CoachBriefWidgetLink.handle(url, openCoach: router.openCoach)
+                        LiveHeartRateActivityLink.handle(url, openLiveHeartRate: router.openLiveHeartRate)
                     }
                 }
                 .alert("Import Apple Health data?", isPresented: healthImportAlertPresented) {

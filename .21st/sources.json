@@ -1295,6 +1295,54 @@
       ],
       "implementation": "Native SwiftUI source adaptation, no web runtime.",
       "interaction445": "Preserve dismissible inline announcement with contextual CTA; native action prepares a follow-up in Coach without submitting it. Dated cached analyses remain labelled after new readings."
+    },
+    {
+      "type": "component",
+      "id": 47640,
+      "name": "Vitals Widget",
+      "author": "emiralbayrak038",
+      "url": "https://21st.dev/@emiralbayrak038/components/vitals-widget",
+      "roles": [
+        "Heart-rate Live Activity"
+      ],
+      "status": "active",
+      "adaptation": "The measurement hierarchy and small progress arcs are drawn in SwiftUI using real Charge and Effort values.",
+      "destinationFiles": [
+        "StrandiOSWidgets/NanashiPulseViews.swift",
+        "StrandiOSWidgets/NOOPLiveActivity.swift"
+      ]
+    },
+    {
+      "type": "component",
+      "id": 34513,
+      "name": "Sparkline",
+      "author": "appica-dev",
+      "url": "https://21st.dev/@appica-dev/components/sparkline",
+      "roles": [
+        "Heart-rate Live Activity"
+      ],
+      "status": "active",
+      "adaptation": "The inline trend and terminal dot plot received pulse samples against elapsed time. The trace is hidden after a signal break.",
+      "destinationFiles": [
+        "StrandiOSWidgets/NanashiPulseViews.swift",
+        "StrandiOSWidgets/NOOPLiveActivity.swift"
+      ]
+    },
+    {
+      "type": "component",
+      "id": 12160,
+      "name": "Dynamic Island",
+      "author": "educalvolpz",
+      "url": "https://21st.dev/@educalvolpz/components/dynamic-island",
+      "roles": [
+        "Heart-rate Live Activity"
+      ],
+      "status": "active",
+      "adaptation": "The compact and expanded states share a status glyph and the same reading. ActivityKit owns expansion and interruption.",
+      "destinationFiles": [
+        "StrandiOSWidgets/NanashiPulseViews.swift",
+        "StrandiOSWidgets/NOOPLiveActivity.swift"
+      ]
     }
   ],
   "brandAssets": {
