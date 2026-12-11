@@ -335,7 +335,8 @@ struct LiquidPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? NoopButtonMetrics.pressedScale : 1)
             .opacity(configuration.isPressed ? NoopButtonMetrics.pressedOpacity : 1)
-            .animation(reduceMotion ? nil : StrandMotion.interactive, value: configuration.isPressed)
+            .animation(StrandMotion.pressFeedback(pressed: configuration.isPressed, reduced: reduceMotion),
+                       value: configuration.isPressed)
     }
 }
 
@@ -434,11 +435,11 @@ struct NoopDockScrollOffsetKey: PreferenceKey {
     }
 }
 
-private struct NoopDockActiveTabKey: EnvironmentKey { static let defaultValue = 0 }
+private struct NoopDockActiveTabKey: EnvironmentKey { static let defaultValue: Int? = nil }
 private struct NoopDockScrollTrackingTagKey: EnvironmentKey { static let defaultValue: Int? = nil }
 
 extension EnvironmentValues {
-    var noopDockActiveTab: Int {
+    var noopDockActiveTab: Int? {
         get { self[NoopDockActiveTabKey.self] }
         set { self[NoopDockActiveTabKey.self] = newValue }
     }
@@ -457,12 +458,11 @@ struct NoopDockScrollOffsetProbe: View {
     @Environment(\.noopDockScrollTrackingTag) private var trackingTag
     @State private var screen = UUID()
     @State private var visible = false
-    @AppStorage("noop.bottomBarAutoHide") private var autoHide = false
 
     var body: some View {
         Group {
             #if os(iOS)
-            if #available(iOS 26.0, *), autoHide, visible, trackingTag == activeTab {
+            if #available(iOS 26.0, *), visible, let activeTab, trackingTag == activeTab {
                 GeometryReader { geometry in
                     Color.clear.preference(key: NoopDockScrollOffsetKey.self,
                                            value: NoopDockScrollSample(screen: screen,

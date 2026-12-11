@@ -224,6 +224,30 @@ final class RawPhysiologyUnionTests: XCTestCase {
     }
 
     @MainActor
+    func testRefreshAndSleepFacadesIncludeRawAndComputedNightsFromArchivedStrap() async throws {
+        let store = try await WhoopStore.inMemory()
+        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        try registry.add(PairedDevice(id: "whoop-old", brand: "WHOOP", model: "4.0",
+            sourceKind: .liveBLE, capabilities: [.sleep], status: .archived, addedAt: 1, lastSeenAt: 1))
+        let repo = Repository(deviceId: "whoop-current")
+        repo.setStoreForTesting(store)
+        let older = Int(Date().timeIntervalSince1970) - 200 * 86_400
+        let newer = older + 2 * 86_400
+        for (start, source) in [(older, "whoop-old"), (newer, "whoop-old-noop")] {
+            let night = CachedSleepSession(startTs: start, endTs: start + 28_800, efficiency: 0.9,
+                                           restingHr: 52, avgHrv: 60, stagesJSON: nil)
+            _ = try await store.upsertSleepSessions([night], deviceId: source)
+        }
+
+        await repo.refresh()
+        XCTAssertEqual(Set(repo.sleeps.map(\.startTs)), [older, newer])
+        let raw = await repo.sleepSessions(from: older - 1, to: newer + 86_400)
+        let computed = await repo.computedSleepSessions(from: older - 1, to: newer + 86_400)
+        XCTAssertEqual(raw.map(\.startTs), [older])
+        XCTAssertEqual(computed.map(\.startTs), [newer])
+    }
+
+    @MainActor
     func testArchivedStrapNightsTeachHabitualMidsleep() async throws {
         let store = try await WhoopStore.inMemory()
         let registry = DeviceRegistryStore(dbQueue: store.registryWriter)

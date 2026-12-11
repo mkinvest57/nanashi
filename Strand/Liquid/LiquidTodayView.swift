@@ -220,14 +220,6 @@ struct LiquidTodayView: View {
         presentationLoad.isCurrent(ticket, key: presentationLoadKey, cancelled: Task.isCancelled)
     }
 
-    // Custom liquid pull-to-refresh: a vessel that FILLS as you drag, releases into a refresh (replaces
-    // the system spinner). Driven by the scroll's top overscroll offset.
-    @State private var pullY: CGFloat = 0
-    @State private var refreshArmed = false
-    @State private var refreshing = false
-    @State private var pullHaptic = 0
-    private let pullThreshold: CGFloat = 80
-
     /// Measured width of the trailing header-control cluster, feeding the day title's fade mask. Seeded
     /// with the design-system default so the first frame is not laid out against a reserve of zero.
     @State private var headerControlsWidth = NoopMetrics.headerControlReserveWidth
@@ -396,16 +388,6 @@ struct LiquidTodayView: View {
                 // Zero-height scroll-to-top anchor (#198 follow-up): the target for an at-root Today re-tap.
                 Color.clear.frame(height: 0).id(Self.topAnchorID)
                 NoopDockScrollOffsetProbe(coordinateSpace: Self.pullSpace)
-                // Scroll-offset probe at the very top (before padding), so its minY in the scroll's
-                // coordinate space reads the top OVERSCROLL: ~0 at rest, positive as you pull down.
-                GeometryReader { g in
-                    Color.clear.preference(key: PullOffsetKey.self,
-                                           value: g.frame(in: .named(Self.pullSpace)).minY)
-                }
-                .frame(height: 0)
-
-                liquidRefreshIndicator   // grows in the revealed space; a vessel filling with the pull
-
                 VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
                     scene
                     // The strain/illness early-warning banner, dropped in the liquid Home rewrite. Liquid is
@@ -487,7 +469,7 @@ struct LiquidTodayView: View {
         // vertical pull-to-refresh gesture above.
         .scrollBounceBasedOnSizeCompat(axes: .horizontal)
         #endif
-        .onPreferenceChange(PullOffsetKey.self) { handlePull($0) }
+        .modifier(TodayPullToSync(tint: liquidHeart, canRequestSync: canRequestSync, refresh: refreshFromPull))
         // The editorial canvas is static; cards and content carry the visual hierarchy.
         .background(alignment: .top) {
             ZStack(alignment: .top) {
@@ -511,8 +493,6 @@ struct LiquidTodayView: View {
         // A light tick when the day changes (swipe or calendar pick) — the WHOOP-style day nav should
         // feel physical ("every tiny little thing").
         .liquidSelectionHaptic(trigger: selectedDayOffset)
-        // A firm tick when the pull passes the release threshold (the custom liquid refresh).
-        .liquidMediumHaptic(trigger: pullHaptic)
         .task(id: hydrationRead) {
             guard let read = hydrationRead else {
                 hydrationTotalML = nil
@@ -563,7 +543,7 @@ struct LiquidTodayView: View {
         #if os(iOS)
         // Scroll-to-top on an at-root Today re-tap (#198 follow-up); iOS-only — the tab shell is the only driver.
         .onChangeCompat(of: scrollToTopSignal) { _ in
-            withAnimation(.easeOut(duration: 0.35)) { proxy.scrollTo(Self.topAnchorID, anchor: .top) }
+            withAnimation(reduceMotion ? nil : StrandMotion.selection) { proxy.scrollTo(Self.topAnchorID, anchor: .top) }
         }
         #endif
         }
@@ -573,51 +553,19 @@ struct LiquidTodayView: View {
 
     static let pullSpace = "liqTodayScroll"
 
-    /// Reserves the revealed space at the top and shows a vessel that fills with the pull, then sloshes
-    /// while the refresh runs. A plain computed property (not a LiveState-isolated leaf) — it doesn't read
-    /// LiveState itself, so it's cheap to re-evaluate as part of the main body. It hands the actual
-    /// visibility decision to `LiquidRefreshIndicator` below, which DOES own LiveState.
-    private var liquidRefreshIndicator: some View {
-        LiquidRefreshIndicator(pullY: pullY, pullThreshold: pullThreshold, refreshing: refreshing,
-                               liquidHeart: liquidHeart)
+    private func canRequestSync() -> Bool {
+        ble.state.connected && ble.state.bonded && ble.state.historyReady && !ble.state.backfilling
     }
 
-    /// Arm the refresh once the pull passes the threshold; FIRE it when the finger releases (the pull
-    /// springs back toward zero). Guarded so it can't double-fire or re-trigger mid-refresh.
-    private func handlePull(_ y: CGFloat) {
-        let nextPullY = max(0, y)
-        // Normal upward scrolling keeps reporting negative offsets. Avoid invalidating the whole
-        // dashboard for every such frame when the visible pull indicator is already at zero.
-        if nextPullY != pullY { pullY = nextPullY }
-        guard !refreshing else { return }
-        // #1748 twin: gate the ARM, not the release. `syncNow()`'s own gate checks connected + bonded, and
-        // `bonded` is set by the live-HR path for a 5/MG that has never completed a handshake — so the pull
-        // was accepted and then declined in silence. `historyReady` is the client's OWN precondition, so
-        // this cannot withhold a sync that would have run.
-        //
-        // On the ARM specifically: gating the RELEASE below would leave `refreshArmed` stuck true for the
-        // rest of the gesture, since that branch is the only thing that clears it — a worse failure than
-        // the silent one being fixed. Not arming also withholds the haptic, which is the honest signal
-        // that the gesture is unavailable rather than unresponsive.
-        if pullY >= pullThreshold, !refreshArmed, ble.state.historyReady {
-            refreshArmed = true
-            pullHaptic &+= 1
-        }
-        if refreshArmed, pullY < 6 {
-            refreshArmed = false
-            refreshing = true
-            Task {
-                // #334 (iOS twin of Android #426): a pull requests a fresh strap history offload, not just
-                // a UI reload. syncNow() is internally gated (connected + bonded + not-already-backfilling),
-                // so a pull while disconnected or mid-offload safely no-ops. The sync status chip owns the
-                // ongoing offload progress; the pull spinner stays short (the reload below).
-                ble.syncNow()
-                await repo.refresh()
-                await load(force: true)
-                try? await Task.sleep(nanoseconds: 350_000_000)   // let the fill read as "done"
-                withAnimation(.easeOut(duration: 0.25)) { refreshing = false }
-            }
-        }
+    @MainActor private func refreshFromPull() async {
+        guard !Task.isCancelled, canRequestSync() else { return }
+        let startingKey = presentationLoadKey
+        ble.syncNow()
+        await repo.refresh()
+        // A published revision already drives .task(id: presentationLoadKey). Only force
+        // the manual reload when the dashboard was unchanged (raw inputs can still differ).
+        guard !Task.isCancelled, startingKey == presentationLoadKey else { return }
+        await load(force: true)
     }
 
     // MARK: - Scene (sky title + controls + hero)
@@ -2252,12 +2200,6 @@ private struct LiquidHeartRateCardFrameKey: PreferenceKey {
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
-/// Carries the Today scroll's top overscroll offset up to the view for the custom liquid pull-to-refresh.
-private struct PullOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 // MARK: - NOOP wordmark (centred, with a tap easter egg)
 
 /// The subtle NOOP wordmark. Built as a row of letters (not `Text(...).tracking()`, which adds a
@@ -2403,47 +2345,94 @@ private struct HeroScoreCell: View {
 
 // MARK: - Scene controls (LiveState-isolated leaves)
 
-/// The liquid pull-to-refresh vessel + a "Syncing…" label. A pure gesture affordance: it answers "did my
-/// pull do anything", and nothing else.
-///
-/// It used to ALSO hold itself up for the whole of `live.backfilling`, because `ble.syncNow()` kicks off a
-/// BLE history offload that far outlives the local `refreshing` flag (which flips false ~350ms after the
-/// pull releases), and at the time the only other feedback was the easy-to-miss header `SyncStatusChip`.
-/// `LiquidBatteryButton` is now that feedback — an ambient, always-on-screen signal that carries a live
-/// chunk count — so the long tail belongs there and the vessel hands off to it instead of shadowing it.
-/// Two surfaces reporting one signal is what this replaces: a 64pt banner AND a morphing header, both
-/// running their own 60Hz clock (`LiquidVessel` has one too) for the same multi-hour offload.
-///
-/// No longer reads LiveState at all, so it is no longer an isolated leaf — there is nothing left to
-/// isolate it from.
-private struct LiquidRefreshIndicator: View {
-    let pullY: CGFloat
-    let pullThreshold: CGFloat
-    let refreshing: Bool
-    let liquidHeart: Color
+/// The vessel lives in the space already revealed by the native scroll view. Its
+/// progress only invalidates this modifier and never changes the scroll content's height.
+private struct TodayPullToSync: ViewModifier {
+    let tint: Color
+    let canRequestSync: @MainActor () -> Bool
+    let refresh: @MainActor () async -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var gesture = TodayPullGesture()
+    @State private var feedback = 0
+    @State private var request: UUID?
 
-    private var progress: CGFloat { min(1, max(0, pullY / pullThreshold)) }
-
-    var body: some View {
-        ZStack {
-            if refreshing {
-                VStack(spacing: 6) {
-                    LiquidVessel(value: 0.6, tint: liquidHeart, animated: true)
-                        .frame(width: 34, height: 34)
-                    Text("Syncing…")
-                        .font(StrandFont.caption)
-                        .foregroundStyle(StrandPalette.textSecondary)
+    func body(content: Content) -> some View {
+        Group {
+            if #available(iOS 18, macOS 15, *) {
+                content
+                    .onScrollGeometryChange(for: Int.self) { geometry in
+                        Self.distance(geometry)
+                    } action: { _, distance in
+                        track(distance)
+                    }
+                    .onScrollPhaseChange { old, new, context in
+                        if new == .interacting {
+                            gesture.begin()
+                            track(Self.distance(context.geometry))
+                        } else if old == .interacting {
+                            // A programmatic scroll or interruption must never submit a pull.
+                            if new == .idle || new == .decelerating {
+                                track(Self.distance(context.geometry))
+                                if gesture.end(available: canRequestSync()) { submit() }
+                            } else {
+                                gesture.cancel()
+                            }
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if gesture.distance > 0 {
+                            LiquidVessel(value: gesture.progress, tint: tint, animated: false)
+                                .frame(width: NoopMetrics.space8, height: NoopMetrics.space8)
+                                .opacity(gesture.progress)
+                                .frame(height: CGFloat(gesture.distance))
+                                .clipped()
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .liquidMediumHaptic(trigger: feedback)
+                    .accessibilityAction(named: Text("Sync now")) { submit() }
+            } else {
+                // Older systems expose release/cancellation through the native refresh action.
+                // Keep one indicator and let the platform own its gesture and feedback.
+                content.refreshable {
+                    guard canRequestSync() else { return }
+                    await refresh()
                 }
-            } else if pullY > 2 {
-                LiquidVessel(value: progress, tint: liquidHeart, animated: false)
-                    .frame(width: 30, height: 30)
-                    .opacity(progress)
-                    .scaleEffect(0.7 + 0.3 * progress)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: refreshing ? 64 : min(pullY, pullThreshold * 1.15))
-        .animation(.easeOut(duration: 0.22), value: refreshing)
+        .task(id: request) {
+            guard let token = request, !Task.isCancelled else { return }
+            await refresh()
+            if request == token { request = nil }
+        }
+        .onChangeCompat(of: scenePhase) { phase in
+            if phase != .active { reset() }
+        }
+        .onDisappear { reset() }
+    }
+
+    @available(iOS 18, macOS 15, *)
+    private static func distance(_ geometry: ScrollGeometry) -> Int {
+        let overscroll = -geometry.contentOffset.y - geometry.contentInsets.top
+        return Int(min(CGFloat(TodayPullGesture.threshold), max(0, overscroll)))
+    }
+
+    private func track(_ distance: Int) {
+        guard gesture.isTracking else { return }
+        if gesture.update(distance: distance, available: request == nil && canRequestSync()) {
+            feedback &+= 1
+        }
+    }
+
+    private func submit() {
+        guard request == nil, scenePhase == .active, canRequestSync() else { return }
+        request = UUID()
+    }
+
+    private func reset() {
+        gesture.cancel()
+        request = nil
     }
 }
 

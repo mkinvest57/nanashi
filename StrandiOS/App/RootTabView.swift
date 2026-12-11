@@ -85,6 +85,7 @@ private struct NanashiTabShell: View, Equatable {
     @State private var selectedTab: Int = 0
     @State private var activitySection: NanashiActivitySection = .sessions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var dockIsCompact = false
     @State private var keyboardVisible = false
     @State private var dockContentHeight = NoopColdGlassMetrics.dockCellHeight
@@ -141,16 +142,16 @@ private struct NanashiTabShell: View, Equatable {
     /// Keep one selection binding for the native containers and the source-derived dock.
     /// Re-selecting a tab retains the refresh / pop-to-root / scroll-to-top convention.
     private var nativeTabSelection: Binding<Int> {
-        Binding(
-            get: { selectedTab },
-            set: { tag in
-                if tag == selectedTab {
-                    reselectTab(tag)
-                } else {
-                    selectedTab = tag
-                }
-            }
-        )
+        Binding(get: { selectedTab }, set: selectTab)
+    }
+
+    private func selectTab(_ tag: Int) {
+        if tag == selectedTab {
+            reselectTab(tag)
+        } else {
+            selectedTab = tag
+            StrandHaptic.selection.play()
+        }
     }
 
     private func reselectTab(_ tag: Int) {
@@ -185,7 +186,7 @@ private struct NanashiTabShell: View, Equatable {
         }
         .tint(StrandPalette.accentInk)
         .toolbar(.hidden, for: .tabBar)
-        .environment(\.noopDockActiveTab, selectedTab)
+        .environment(\.noopDockActiveTab, bottomBarAutoHide && !voiceOverEnabled ? selectedTab : nil)
         .onPreferenceChange(NoopDockScrollOffsetKey.self) { sample in
             updateDockScroll(sample)
         }
@@ -200,6 +201,7 @@ private struct NanashiTabShell: View, Equatable {
         .onChangeCompat(of: tabPaths.map(\.count)) { _ in expandDock() }
         .onChangeCompat(of: scrollTop) { _ in expandDock() }
         .onChangeCompat(of: bottomBarAutoHide) { _ in expandDock() }
+        .onChangeCompat(of: voiceOverEnabled) { _ in expandDock() }
         .rootShellBoundary()
         .onChangeCompat(of: quickAction) { _ in expandDock() }
         .onChangeCompat(of: showDevices) { _ in expandDock() }
@@ -287,10 +289,8 @@ private struct NanashiTabShell: View, Equatable {
                     .padding(.horizontal, NoopMetrics.screenHPadding)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            NanashiDock(selectedTab: selectedTab, coachEnabled: coachEnabled, isCompact: dockIsCompact) { tag in
-                if tag == selectedTab { reselectTab(tag) }
-                else { selectedTab = tag }
-            }
+            NanashiDock(selectedTab: selectedTab, coachEnabled: coachEnabled,
+                        isCompact: dockIsCompact, onSelect: selectTab)
         }
         .animation(reduceMotion ? nil : StrandMotion.interactive, value: liftSession.isActive)
         .background {
@@ -310,7 +310,7 @@ private struct NanashiTabShell: View, Equatable {
     }
 
     private func updateDockScroll(_ sample: NoopDockScrollSample?) {
-        guard #available(iOS 26.0, *), bottomBarAutoHide, let sample else { return }
+        guard #available(iOS 26.0, *), bottomBarAutoHide, !voiceOverEnabled, let sample else { return }
         guard let compact = dockScroll.compactState(for: sample), compact != dockIsCompact else { return }
         dockIsCompact = compact
     }
@@ -606,28 +606,50 @@ private struct NanashiTabShell: View, Equatable {
 
 }
 
-/// One long-lived glass rail, adapted from 21st Pill Morph Tabs (7878).
-/// Its namespace and spring stay local: screen layout, charts and safe areas never join the animation.
+/// Pill Morph Tabs (21st 7878) and Dock Nav (19177). One glass plate travels behind fixed native buttons.
 private struct NanashiDock: View {
+    private struct Item: Identifiable {
+        let id: Int
+        let title: LocalizedStringKey
+        let icon: String
+    }
+
+    private static let allTabs = [
+        Item(id: 0, title: "Day", icon: "square.grid.2x2"),
+        Item(id: 2, title: "Sleep", icon: "moon"),
+        Item(id: 1, title: "Activity", icon: "figure.run"),
+        Item(id: 3, title: "Coach", icon: "sparkles"),
+        Item(id: 4, title: "Explore", icon: "square.grid.3x3")
+    ]
+    private static let tabsWithoutCoach = allTabs.filter { $0.id != 3 }
+
     let selectedTab: Int
     let coachEnabled: Bool
     let isCompact: Bool
     let onSelect: (Int) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var dockSelection
+    @Environment(\.layoutDirection) private var layoutDirection
 
-    /// Pill Morph Tabs (21st 7878, ruixen.ui): translucent rail and a spring-driven
-    /// glass selection. Dock Nav (19177) supplies the icon-led navigation structure.
-    /// Labels stay visible on touch; the five targets never change width.
+    private var inset: CGFloat { isCompact ? NoopMetrics.space1 : NoopMetrics.dockInset }
+
+    private var tabBarTrait: AccessibilityTraits {
+        if #available(iOS 17.0, *) { return .isTabBar }
+        return []
+    }
+
     var body: some View {
-        HStack(spacing: NoopMetrics.dockGap) {
-            dockItem(0, title: "Day", icon: "square.grid.2x2")
-            dockItem(2, title: "Sleep", icon: "moon")
-            dockItem(1, title: "Activity", icon: "figure.run")
-            if coachEnabled { dockItem(3, title: "Coach", icon: "sparkles") }
-            dockItem(4, title: "Explore", icon: "square.grid.3x3")
+        let tabs = coachEnabled ? Self.allTabs : Self.tabsWithoutCoach
+        HStack(spacing: 0) {
+            ForEach(tabs) { item in dockItem(item) }
         }
-        .padding(isCompact ? NoopMetrics.space1 : NoopMetrics.dockInset)
+        .background {
+            if let slot = tabs.firstIndex(where: { $0.id == selectedTab }) {
+                selectionPlate(slot: slot, count: tabs.count)
+            }
+        }
+        // Adjacent buttons share a touch boundary; only the plate is inset by half the optical gap.
+        .padding(.horizontal, inset - NoopMetrics.dockGap / 2)
+        .padding(.vertical, inset)
         .background(NoopPanelSurface(cornerRadius: NoopMetrics.space8, elevated: true))
         .frame(maxWidth: NoopColdGlassMetrics.dockWidth)
         .padding(.horizontal, NoopMetrics.screenHPadding)
@@ -640,42 +662,54 @@ private struct NanashiDock: View {
                 .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: selectedTab)
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: isCompact)
         .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(tabBarTrait)
     }
 
-    private func dockItem(_ tag: Int, title: LocalizedStringKey, icon: String) -> some View {
-        let selected = selectedTab == tag
+    private func selectionPlate(slot: Int, count: Int) -> some View {
+        let rightToLeft = layoutDirection == .rightToLeft
+        return GeometryReader { proxy in
+            let bounds = NoopColdGlassMetrics.dockSelectionBounds(in: proxy.size, index: slot, count: count,
+                                                                  rightToLeft: rightToLeft)
+            let outerRadius = min(NoopMetrics.space8, proxy.size.height / 2 + inset)
+            let radius = NoopVisualStyle.nestedRadius(outer: outerRadius,
+                                                      padding: max(0, inset - NoopMetrics.lineWidth),
+                                                      border: NoopMetrics.lineWidth, preferred: NoopMetrics.space6)
+            NoopGlassControlSurface(cornerRadius: radius, isSelected: true)
+                .frame(width: bounds.width, height: bounds.height)
+                .position(x: bounds.midX, y: bounds.midY)
+                .animation(reduceMotion ? nil : StrandMotion.selection, value: selectedTab)
+        }
+        // Bounds are physical coordinates. The already-mirrored position must not be mirrored twice.
+        .environment(\.layoutDirection, .leftToRight)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func dockItem(_ item: Item) -> some View {
+        let selected = selectedTab == item.id
         return Button {
-            onSelect(tag)
+            onSelect(item.id)
         } label: {
             VStack(spacing: NoopMetrics.space1) {
-                Image(systemName: icon)
+                Image(systemName: item.icon)
                     .font(StrandFont.number(NoopMetrics.dockIconSize, weight: selected ? .semibold : .regular))
                     .frame(height: NoopMetrics.dockIconSize)
-                Text(title).font(StrandFont.overline)
+                Text(item.title).font(StrandFont.overline)
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
             .foregroundStyle(selected ? StrandPalette.textPrimary : StrandPalette.textSecondary)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: isCompact ? NoopButtonMetrics.minHitTarget : NoopColdGlassMetrics.dockCellHeight)
-            .contentShape(RoundedRectangle(cornerRadius: NoopMetrics.space6))
-            .background {
-                if selected {
-                    NoopGlassControlSurface(cornerRadius: NoopMetrics.space6, isSelected: true)
-                        .matchedGeometryEffect(id: "coldglass.dock.selection", in: dockSelection)
-                }
-            }
+            .frame(minWidth: NoopButtonMetrics.minHitTarget, maxWidth: .infinity,
+                   minHeight: isCompact ? NoopButtonMetrics.minHitTarget : NoopColdGlassMetrics.dockCellHeight)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
+        .buttonStyle(LiquidPressStyle())
+        .accessibilityLabel(Text(item.title))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("noop.dock.\(tag)")
-        .accessibilityShowsLargeContentViewer { Label(title, systemImage: icon) }
+        .accessibilityIdentifier("noop.dock.\(item.id)")
+        .accessibilityShowsLargeContentViewer { Label(item.title, systemImage: item.icon) }
     }
-
 }
 
 private struct NanashiDockHeightKey: PreferenceKey {
@@ -884,13 +918,16 @@ private struct MoreQuickCommand: View {
     let onPick: (QuickAction) -> Void
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var commandSelection
-    @State private var selectedAction: QuickAction?
+    @State private var hoveredAction: QuickAction?
+
+    private let actionRadius = NoopVisualStyle.nestedRadius(
+        outer: NoopMetrics.cardRadius, padding: NoopMetrics.space3 - NoopMetrics.lineWidth,
+        border: NoopMetrics.lineWidth, preferred: NoopVisualStyle.compactRadius)
 
     var body: some View {
         VStack(alignment: .leading, spacing: expanded ? NoopMetrics.space3 : 0) {
             Button {
-                withAnimation(reduceMotion ? nil : StrandMotion.interactive) { expanded.toggle() }
+                expanded.toggle()
             } label: {
                 HStack(spacing: NoopMetrics.space3) {
                     Image(systemName: "command")
@@ -919,44 +956,55 @@ private struct MoreQuickCommand: View {
                 }
                 .padding(.horizontal, NoopMetrics.space3)
                 .padding(.bottom, NoopMetrics.space3)
-                .transition(.opacity)
+                .transition(reduceMotion ? .identity : .asymmetric(
+                    insertion: .scale(scale: NoopButtonMetrics.pressedScale, anchor: .topLeading).combined(with: .opacity),
+                    removal: .opacity))
             }
         }
         .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
         .background(NoopPanelSurface(cornerRadius: expanded ? NoopMetrics.cardRadius : NoopMetrics.pillRadius))
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: expanded)
+        .animation(reduceMotion ? nil : StrandMotion.selection, value: expanded)
     }
 
     private func action(_ action: QuickAction, title: LocalizedStringKey, icon: String) -> some View {
         Button {
-            selectedAction = action
+            hoveredAction = nil
             expanded = false
             onPick(action)
         } label: {
             VStack(alignment: .leading, spacing: NoopMetrics.space2) {
-                Image(systemName: icon).font(StrandFont.headline).foregroundStyle(StrandPalette.accentInk)
+                CommandRevealIcon(name: icon, index: action.rawValue - QuickAction.live.rawValue)
                 Text(title).font(StrandFont.subhead.weight(.semibold)).foregroundStyle(StrandPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, minHeight: NoopMetrics.controlHeight, alignment: .leading)
             .padding(NoopMetrics.space3)
-            .background {
-                if selectedAction == action {
-                    RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius)
-                        .fill(StrandPalette.accentMuted)
-                        .matchedGeometryEffect(id: "more.command.selection", in: commandSelection)
-                } else {
-                    RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius).fill(StrandPalette.surfaceInset)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: NoopVisualStyle.compactRadius))
+            .background(hoveredAction == action ? StrandPalette.accentMuted : StrandPalette.surfaceInset,
+                        in: RoundedRectangle(cornerRadius: actionRadius, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(LiquidPressStyle())
         .accessibilityIdentifier("noop.more.quickAction.\(action.rawValue)")
-        .onHover { hovering in selectedAction = hovering ? action : nil }
+        .onHover { hovering in hoveredAction = hovering ? action : nil }
     }
 }
 
+/// Only the icon settles in. The command's text and touch target are ready on insertion.
+private struct CommandRevealIcon: View {
+    let name: String
+    let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled = false
+
+    var body: some View {
+        Image(systemName: name)
+            .font(StrandFont.headline).foregroundStyle(StrandPalette.accentInk)
+            .rotationEffect(.degrees(settled || reduceMotion ? 0 : -6), anchor: .bottomLeading)
+            .animation(reduceMotion ? nil : StrandMotion.commandReveal(index: index), value: settled)
+            .onAppear { settled = true }
+            .accessibilityHidden(true)
+    }
+}
 
 /// Every screen the More index links to, as a `Hashable` value the tab's `NavigationPath` can carry
 /// (#198): a closure-destination push would bypass the path and be un-poppable on tab re-tap. The
@@ -1131,11 +1179,14 @@ private struct QuickActionSheet: View {
 
     /// Quiet icon-tile rows retain the source Preferences Card hierarchy (30553).
     private func row(_ title: LocalizedStringKey, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let tileRadius = NoopVisualStyle.nestedRadius(
+            outer: NoopVisualStyle.compactRadius, padding: NoopMetrics.space3 - NoopMetrics.lineWidth,
+            border: NoopMetrics.lineWidth, preferred: NoopMetrics.space3)
+        return Button(action: action) {
             HStack(spacing: NoopMetrics.space3) {
                 Image(systemName: icon).font(StrandFont.headline).foregroundStyle(tint)
                     .frame(width: NoopMetrics.controlHeight, height: NoopMetrics.controlHeight)
-                    .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: NoopMetrics.space3))
+                    .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
                 Text(title).font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
                 Spacer(minLength: NoopMetrics.space2)
                 Image(systemName: "chevron.right").font(StrandFont.caption.weight(.semibold))

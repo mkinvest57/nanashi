@@ -76,6 +76,7 @@ struct NanashiActivityView: View {
                         .foregroundStyle(selection == section ? StrandPalette.textPrimary : StrandPalette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: NoopButtonMetrics.minHitTarget)
+                        .contentShape(Rectangle())
                         .background {
                             if selection == section {
                                 NoopGlassControlSurface(cornerRadius: NoopVisualStyle.pillRadius, isSelected: true)
@@ -83,7 +84,7 @@ struct NanashiActivityView: View {
                             }
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidPressStyle())
                 .accessibilityAddTraits(selection == section ? .isSelected : [])
                 .accessibilityIdentifier("noop.activity.section.\(section.rawValue)")
             }
@@ -98,7 +99,7 @@ struct NanashiActivityView: View {
                 Color.clear.preference(key: ActivityRailHeightKey.self, value: geometry.size.height)
             }
         }
-        .animation(reduceMotion ? nil : StrandMotion.interactive, value: selection)
+        .animation(reduceMotion ? nil : StrandMotion.selection, value: selection)
     }
 }
 

@@ -16,6 +16,13 @@ struct CoachScrollFollowState: Equatable {
     var canPositionInitialTranscript: Bool { shouldFollow && !hasUserNavigated }
     var isViewportTransitionPending: Bool { viewportTransitionFollow != nil }
 
+    /// A deliberate jump spanning multiple screens should land immediately. A short move can
+    /// retain spatial context unless the reader has requested reduced motion.
+    func animatesJumpToLatest(reduceMotion: Bool) -> Bool {
+        guard !reduceMotion, let distance = lastDistance, let viewport = lastViewportHeight else { return false }
+        return distance > 0 && distance <= viewport
+    }
+
     /// Keyboard layout can publish an offset change before its new viewport size. Preserve the
     /// reader's intent at the start instead of treating that system movement as history navigation.
     mutating func beginViewportTransition() {

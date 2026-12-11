@@ -180,7 +180,7 @@ private struct NoopButtonFace<Label: View>: View {
             .opacity(isEnabled ? opacity : NoopButtonMetrics.disabledOpacity)
             .scaleEffect(scale)
             .offset(y: pressed && !reduceMotion ? 1 : 0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: pressed)
+            .animation(StrandMotion.pressFeedback(pressed: pressed, reduced: reduceMotion), value: pressed)
     }
 }
 
