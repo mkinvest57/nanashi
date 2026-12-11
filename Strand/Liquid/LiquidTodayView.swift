@@ -469,7 +469,8 @@ struct LiquidTodayView: View {
         // vertical pull-to-refresh gesture above.
         .scrollBounceBasedOnSizeCompat(axes: .horizontal)
         #endif
-        .modifier(TodayPullToSync(tint: liquidHeart, canRequestSync: canRequestSync, refresh: refreshFromPull))
+        .modifier(TodayPullToSync(tint: liquidHeart, reduceMotion: poseStill,
+                                  canRequestSync: canRequestSync, refresh: refreshFromPull))
         // The editorial canvas is static; cards and content carry the visual hierarchy.
         .background(alignment: .top) {
             ZStack(alignment: .top) {
@@ -2349,9 +2350,11 @@ private struct HeroScoreCell: View {
 /// progress only invalidates this modifier and never changes the scroll content's height.
 private struct TodayPullToSync: ViewModifier {
     let tint: Color
+    let reduceMotion: Bool
     let canRequestSync: @MainActor () -> Bool
     let refresh: @MainActor () async -> Void
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.presentationIsActive) private var presentationIsActive
     @State private var gesture = TodayPullGesture()
     @State private var feedback = 0
     @State private var request: UUID?
@@ -2380,15 +2383,19 @@ private struct TodayPullToSync: ViewModifier {
                         }
                     }
                     .overlay(alignment: .top) {
-                        if gesture.distance > 0 {
-                            LiquidVessel(value: gesture.progress, tint: tint, animated: false)
-                                .frame(width: NoopMetrics.space8, height: NoopMetrics.space8)
-                                .opacity(gesture.progress)
-                                .frame(height: CGFloat(gesture.distance))
-                                .clipped()
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
+                        ZStack {
+                            if gesture.distance > 0 {
+                                LiquidVessel(value: gesture.progress, tint: tint, animated: false)
+                                    .frame(width: NoopMetrics.space8, height: NoopMetrics.space8)
+                                    .opacity(gesture.progress)
+                                    .frame(height: CGFloat(gesture.distance))
+                                    .clipped()
+                                    .transition(.opacity)
+                            }
                         }
+                        .animation(reduceMotion ? nil : StrandMotion.selection, value: gesture.isTracking)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
                     .liquidMediumHaptic(trigger: feedback)
                     .accessibilityAction(named: Text("Sync now")) { submit() }
@@ -2396,7 +2403,7 @@ private struct TodayPullToSync: ViewModifier {
                 // Older systems expose release/cancellation through the native refresh action.
                 // Keep one indicator and let the platform own its gesture and feedback.
                 content.refreshable {
-                    guard canRequestSync() else { return }
+                    guard presentationIsActive, scenePhase == .active, canRequestSync() else { return }
                     await refresh()
                 }
             }
@@ -2409,6 +2416,9 @@ private struct TodayPullToSync: ViewModifier {
         .onChangeCompat(of: scenePhase) { phase in
             if phase != .active { reset() }
         }
+        .onChangeCompat(of: presentationIsActive) { active in
+            if !active { reset() }
+        }
         .onDisappear { reset() }
     }
 
@@ -2420,13 +2430,13 @@ private struct TodayPullToSync: ViewModifier {
 
     private func track(_ distance: Int) {
         guard gesture.isTracking else { return }
-        if gesture.update(distance: distance, available: request == nil && canRequestSync()) {
+        if gesture.update(distance: distance, available: presentationIsActive && request == nil && canRequestSync()) {
             feedback &+= 1
         }
     }
 
     private func submit() {
-        guard request == nil, scenePhase == .active, canRequestSync() else { return }
+        guard presentationIsActive, request == nil, scenePhase == .active, canRequestSync() else { return }
         request = UUID()
     }
 
